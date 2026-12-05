@@ -170,7 +170,7 @@ class MainActivity : Activity() {
         }
         updateBack()
         val busy = { s: LocalAsr.Status -> s is LocalAsr.Status.Downloading || s == LocalAsr.Status.Installing }
-        if (resumed && (SpeechModel.entries.any { busy(LocalAsr.refresh(this, it)) } || busy(gemma))) handler.postDelayed(poll, 1000)
+        if (resumed && (SpeechModel.entries.any { busy(LocalAsr.refresh(this, it)) } || busy(gemma) || busy(S1Mini.refresh(this)))) handler.postDelayed(poll, 1000)
         settings.snoozedUntil()?.let { handler.postDelayed(snoozeOver, it - System.currentTimeMillis() + 50) }
     }
 
@@ -482,13 +482,22 @@ class MainActivity : Activity() {
             })
         }
         col.addView(section("Understanding", top = 14))
+        val s1 = S1Mini.refresh(this)
         col.addView(card(dp(6), dp(6)).apply {
             addView(modelRow("Gemma 4 E2B", "Understands commands", LocalLlm.SIZE, gemma, ::onGemmaButton) {
                 LocalLlm.delete(applicationContext) { runOnUiThread { render(); toast("Gemma deleted") } }
             })
         })
+        col.addView(card(dp(6), dp(6)).apply {
+            // The licence asks for this exact name: "S1-mini" by "Superwhisper".
+            addView(modelRow(PolishModel.S1_MINI.title, "Tidies dictation · English", S1Mini.SIZE, s1, ::onS1MiniButton) {
+                S1Mini.delete(applicationContext) { runOnUiThread { render(); toast("${S1Mini.NAME} deleted") } }
+            })
+        })
 
         val ready = gemma == LocalAsr.Status.Ready
+        val polisher = settings.polishModel
+        val polishReady = polisher.isReady(this)
         col.addView(card(dp(6), dp(6)).apply {
             addView(switchRow(
                 "Understand commands the rules miss",
@@ -497,10 +506,29 @@ class MainActivity : Activity() {
             ) { settings.localAi = it })
             addView(switchRow(
                 "Polish dictation",
-                if (ready) "Tidies punctuation and drops filler words before typing. Adds about a second." else "Download Gemma to turn this on.",
-                settings.localPolish, ready,
+                when {
+                    !polishReady -> "Download ${polisher.title} to turn this on."
+                    polisher == PolishModel.S1_MINI -> "Drops filler words, fixes \"no wait\" corrections and adds punctuation before typing."
+                    else -> "Tidies punctuation and drops filler words before typing. Adds about a second."
+                },
+                settings.localPolish && polishReady, polishReady,
             ) { settings.localPolish = it })
         })
+        col.addView(LinearLayout(this).apply {
+            background = rounded(t.field, dp(999).toFloat())
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(segment("Polish with ${S1Mini.NAME}", polisher == PolishModel.S1_MINI) {
+                settings.polishModel = PolishModel.S1_MINI; render()
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(segment("Polish with Gemma", polisher == PolishModel.GEMMA) {
+                settings.polishModel = PolishModel.GEMMA; render()
+            }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(4) })
+        })
+        col.addView(note(
+            if (polisher == PolishModel.S1_MINI) "${PolishModel.S1_MINI.title}: a small model trained only for dictation, " +
+                "quick enough for every message. English only. Apache 2.0 licence."
+            else "Gemma is larger and slower, but works in more languages."
+        ))
 
         val dictates = settings.sideButtonDictates
         col.addView(section("Holding the side button", top = 14))
@@ -591,6 +619,15 @@ class MainActivity : Activity() {
             is LocalAsr.Status.Downloading -> LocalLlm.cancelDownload(applicationContext)
             LocalAsr.Status.Installing, LocalAsr.Status.Ready -> Unit
             else -> LocalLlm.download(applicationContext)
+        }
+        render()
+    }
+
+    private fun onS1MiniButton() {
+        when (S1Mini.refresh(this)) {
+            is LocalAsr.Status.Downloading -> S1Mini.cancelDownload(applicationContext)
+            LocalAsr.Status.Installing, LocalAsr.Status.Ready -> Unit
+            else -> S1Mini.download(applicationContext)
         }
         render()
     }

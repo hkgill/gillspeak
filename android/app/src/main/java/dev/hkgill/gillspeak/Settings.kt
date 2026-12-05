@@ -37,6 +37,12 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("local_polish", false)
         set(v) = prefs.edit().putBoolean("local_polish", v).apply()
 
+    /** Which model polishes dictation. Phones that already polished with Gemma keep it; others get S1-mini. */
+    var polishModel: PolishModel
+        get() = PolishModel.fromId(prefs.getString("polish_model", null))
+            ?: if (localPolish) PolishModel.GEMMA else PolishModel.S1_MINI
+        set(v) = prefs.edit().putString("polish_model", v.id).apply()
+
     /**
      * What holding the side button does: false gives a voice command ([ListenActivity]'s default), true dictates into
      * the text field that was open, like a tap on the bubble but stopping by itself when the person stops talking.
