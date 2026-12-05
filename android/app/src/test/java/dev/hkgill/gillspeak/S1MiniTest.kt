@@ -1,6 +1,7 @@
 package dev.hkgill.gillspeak
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +36,25 @@ class S1MiniTest {
         assertEquals(PolishModel.GEMMA, PolishModel.fromId("gemma"))
         assertNull(PolishModel.fromId(null))
         assertNull(PolishModel.fromId("something-else"))
+    }
+
+    @Test
+    fun runsOnlyWhereEveryCoreHasDotProductAndFp16() {
+        val modern = "processor\t: 0\nFeatures\t: fp asimd aes crc32 atomics fphp asimdhp asimddp i8mm\n\n" +
+            "processor\t: 1\nFeatures\t: fp asimd fphp asimdhp asimddp\n"
+        assertTrue(S1Mini.cpuSupports(modern))
+        // A Cortex-A53: arm64 but no dot product or FP16 arithmetic, so llama.cpp's build would crash there.
+        assertFalse(S1Mini.cpuSupports("processor\t: 0\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 crc32\n"))
+        // One older core among newer ones is enough to rule it out: the scheduler can move the work to any core.
+        assertFalse(S1Mini.cpuSupports(modern + "processor\t: 2\nFeatures\t: fp asimd crc32\n"))
+        assertFalse(S1Mini.cpuSupports(""))
+    }
+
+    @Test
+    fun defaultPolishModelKeepsGemmaUsersAndOldPhonesOnGemma() {
+        assertEquals(PolishModel.S1_MINI, defaultPolishModel(alreadyPolishing = false, s1MiniRuns = true))
+        assertEquals(PolishModel.GEMMA, defaultPolishModel(alreadyPolishing = true, s1MiniRuns = true))
+        assertEquals(PolishModel.GEMMA, defaultPolishModel(alreadyPolishing = false, s1MiniRuns = false))
     }
 
     @Test

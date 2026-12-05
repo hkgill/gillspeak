@@ -37,11 +37,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("local_polish", false)
         set(v) = prefs.edit().putBoolean("local_polish", v).apply()
 
-    /** Which model polishes dictation. Phones that already polished with Gemma keep it; others get S1-mini. */
+    /**
+     * Which model polishes dictation. Phones that already polished with Gemma keep it; others get S1-mini where the
+     * processor can run it. The default is saved the first time it's read (the settings screen or a dictation, both
+     * before the polish switch can change), so turning polish on later doesn't change the model.
+     */
     var polishModel: PolishModel
         get() = PolishModel.fromId(prefs.getString("polish_model", null))
-            ?: if (localPolish) PolishModel.GEMMA else PolishModel.S1_MINI
+            ?: defaultPolishModel(localPolish, S1Mini.supported).also { polishModel = it }
         set(v) = prefs.edit().putString("polish_model", v.id).apply()
+
 
     /**
      * What holding the side button does: false gives a voice command ([ListenActivity]'s default), true dictates into

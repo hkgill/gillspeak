@@ -488,12 +488,12 @@ class MainActivity : Activity() {
                 LocalLlm.delete(applicationContext) { runOnUiThread { render(); toast("Gemma deleted") } }
             })
         })
-        col.addView(card(dp(6), dp(6)).apply {
-            // The licence asks for this exact name: "S1-mini" by "Superwhisper".
+        // The licence asks for this exact name: "S1-mini" by "Superwhisper".
+        if (S1Mini.supported) col.addView(card(dp(6), dp(6)).apply {
             addView(modelRow(PolishModel.S1_MINI.title, "Tidies dictation · English", S1Mini.SIZE, s1, ::onS1MiniButton) {
                 S1Mini.delete(applicationContext) { runOnUiThread { render(); toast("${S1Mini.NAME} deleted") } }
             })
-        })
+        }) else col.addView(note("${PolishModel.S1_MINI.title} needs a newer processor than this phone has."))
 
         val ready = gemma == LocalAsr.Status.Ready
         val polisher = settings.polishModel
@@ -514,7 +514,7 @@ class MainActivity : Activity() {
                 settings.localPolish && polishReady, polishReady,
             ) { settings.localPolish = it })
         })
-        col.addView(LinearLayout(this).apply {
+        if (S1Mini.supported) col.addView(LinearLayout(this).apply {
             background = rounded(t.field, dp(999).toFloat())
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(segment("Polish with ${S1Mini.NAME}", polisher == PolishModel.S1_MINI) {
@@ -524,7 +524,7 @@ class MainActivity : Activity() {
                 settings.polishModel = PolishModel.GEMMA; render()
             }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(4) })
         })
-        col.addView(note(
+        if (S1Mini.supported) col.addView(note(
             if (polisher == PolishModel.S1_MINI) "${PolishModel.S1_MINI.title}: a small model trained only for dictation, " +
                 "quick enough for every message. English only. Apache 2.0 licence."
             else "Gemma is larger and slower, but works in more languages."

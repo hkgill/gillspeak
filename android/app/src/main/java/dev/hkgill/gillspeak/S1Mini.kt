@@ -48,7 +48,22 @@ object S1Mini {
     private var releaseTask: ScheduledFuture<*>? = null
 
     fun file(context: Context) = File(context.filesDir, "models/$FILE")
-    fun isReady(context: Context) = file(context).length() == SIZE
+    fun isReady(context: Context) = supported && file(context).length() == SIZE
+
+    /**
+     * llama.cpp is built for ARMv8.2 with dot-product and half-float arithmetic (see CMakeLists.txt). Most phones since
+     * 2017 have both, but arm64 doesn't require them, and running without them would crash the app with an illegal
+     * instruction, which no catch can stop. So the model is only offered where the kernel lists both features.
+     */
+    val supported: Boolean by lazy {
+        runCatching { cpuSupports(File("/proc/cpuinfo").readText()) }.getOrDefault(false)
+    }
+
+    /** Whether every core in a /proc/cpuinfo listing has dot product (asimddp) and FP16 arithmetic (asimdhp). */
+    fun cpuSupports(cpuinfo: String): Boolean {
+        val cores = cpuinfo.lines().filter { it.startsWith("Features") }.map { it.substringAfter(':').trim().split(Regex("\\s+")).toSet() }
+        return cores.isNotEmpty() && cores.all { "asimddp" in it && "asimdhp" in it }
+    }
 
     /** The chat-templated input, as the model card writes it out by hand (Qwen3 ChatML, thinking off). */
     fun prompt(transcript: String) = "<|im_start|>system\n$SYSTEM<|im_end|>\n" +
@@ -62,6 +77,8 @@ object S1Mini {
 
     @Volatile private var installing = false
     @Volatile private var failure: String? = null
+    // Callers waiting on the install that is running (the download broadcast's goAsync), told when it ends.
+    private val waiting = mutableListOf<() -> Unit>()
 
     private fun dm(context: Context) = context.getSystemService(DownloadManager::class.java)
     private fun prefs(context: Context) = context.getSharedPreferences("s1mini_download", Context.MODE_PRIVATE)
@@ -100,7 +117,7 @@ object S1Mini {
 
     fun download(context: Context) {
         failure = null
-        if (isReady(context) || pendingId(context) != null) return
+        if (!supported || isReady(context) || pendingId(context) != null) return
         downloaded(context).delete()
         val request = DownloadManager.Request(Uri.parse(URL))
             .setTitle("${Settings.APP_NAME}: $NAME by $BY")
@@ -108,6 +125,8 @@ object S1Mini {
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             .setAllowedOverMetered(false)
             .setAllowedOverRoaming(false)
+            // Unmetered mobile data counts as allowed above; this keeps the 484 MB to Wi-Fi.
+            .setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI)
             .setDestinationInExternalFilesDir(context, DOWNLOAD_DIR, FILE)
         setPending(context, dm(context).enqueue(request))
         Log.i(Dictation.TAG, "s1-mini download queued")
@@ -120,8 +139,11 @@ object S1Mini {
 
     /** Copies the finished download into private storage, checking its SHA256 on the way. */
     fun install(context: Context, onDone: () -> Unit = {}) {
-        if (installing) return onDone()
-        installing = true
+        synchronized(waiting) {
+            waiting += onDone
+            if (installing) return // the running install calls onDone when it ends
+            installing = true
+        }
         background.execute {
             try {
                 val part = partFile(context).also { it.parentFile?.mkdirs() }
@@ -141,8 +163,12 @@ object S1Mini {
                     part.delete()
                     fail(context, "the model failed its checksum")
                     Log.e(Dictation.TAG, "s1-mini install: checksum mismatch")
+                } else if (!part.renameTo(file(context))) {
+                    // Keep the verified download and its id: opening the app tries the install again.
+                    part.delete()
+                    failure = "the model couldn't be moved into place"
+                    Log.e(Dictation.TAG, "s1-mini install: rename failed")
                 } else {
-                    part.renameTo(file(context))
                     pendingId(context)?.let { dm(context).remove(it) }
                     setPending(context, null)
                     Log.i(Dictation.TAG, "s1-mini download complete and verified")
@@ -152,8 +178,11 @@ object S1Mini {
                 partFile(context).delete()
                 fail(context, e.message ?: e.javaClass.simpleName)
             } finally {
-                installing = false
-                onDone()
+                val done = synchronized(waiting) {
+                    installing = false
+                    waiting.toList().also { waiting.clear() }
+                }
+                done.forEach { it() }
             }
         }
     }

@@ -16,3 +16,7 @@ enum class PolishModel(val id: String, val title: String) {
         fun fromId(id: String?): PolishModel? = entries.firstOrNull { it.id == id }
     }
 }
+
+/** The model for a phone with no saved choice: Gemma if it was already polishing (with Gemma), else S1-mini if it runs. */
+fun defaultPolishModel(alreadyPolishing: Boolean, s1MiniRuns: Boolean) =
+    if (alreadyPolishing || !s1MiniRuns) PolishModel.GEMMA else PolishModel.S1_MINI

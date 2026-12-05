@@ -114,6 +114,7 @@ Java_dev_hkgill_gillspeak_S1MiniNative_generate(JNIEnv* env, jobject, jbyteArray
     std::string out;
     llama_pos pos = 0;
     int32_t pending = n;
+    bool finished = false;
     for (int i = 0; i < maxTokens; ++i) {
         if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
             fail(env, "S1-mini failed while writing");
@@ -121,12 +122,20 @@ Java_dev_hkgill_gillspeak_S1MiniNative_generate(JNIEnv* env, jobject, jbyteArray
         }
         pos += pending;
         llama_token next = llama_sampler_sample(sampler, ctx, -1);
-        if (llama_vocab_is_eog(vocab, next)) break;
+        if (llama_vocab_is_eog(vocab, next)) {
+            finished = true;
+            break;
+        }
         char piece[256];
         const int len = llama_token_to_piece(vocab, next, piece, sizeof(piece), 0, false);
         if (len > 0) out.append(piece, static_cast<size_t>(len));
         set_tokens(&next, 1, pos);
         pending = 1;
+    }
+    // A reply cut off by the token limit may be missing its last sentence: report it, so the rules text is typed.
+    if (!finished) {
+        fail(env, "S1-mini ran out of room before finishing");
+        return nullptr;
     }
     jbyteArray result = env->NewByteArray(static_cast<jsize>(out.size()));
     env->SetByteArrayRegion(result, 0, static_cast<jsize>(out.size()), reinterpret_cast<const jbyte*>(out.data()));
