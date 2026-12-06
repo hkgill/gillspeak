@@ -25,9 +25,10 @@ std::string utf8(JNIEnv* env, jbyteArray bytes) {
     return s;
 }
 
-// Only warnings and errors reach logcat; llama.cpp's info lines would flood it on every load.
+// Only warnings and errors reach logcat. llama.cpp's info lines, and its loading dots (sent as "continue" lines,
+// which rank above errors), would flood it on every load.
 void log(ggml_log_level level, const char* text, void*) {
-    if (level >= GGML_LOG_LEVEL_WARN) __android_log_write(ANDROID_LOG_WARN, "gillspeak-llama", text);
+    if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) __android_log_write(ANDROID_LOG_WARN, "gillspeak-llama", text);
 }
 
 void release() {

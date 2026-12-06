@@ -10,6 +10,10 @@ target_link_libraries(gillspeak_whistle PRIVATE needle)
 target_link_options(gillspeak_whistle PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
 
 # llama.cpp for S1-mini, CPU only. The source is fetched and checksummed by build.gradle.kts.
+# Debug APKs build native code with no optimisation, which makes the model many times slower: a dictation clean-up
+# that takes half a second never seems to finish. So the native code here is always optimised, in debug builds too.
+set(CMAKE_C_FLAGS_DEBUG "-O3")
+set(CMAKE_CXX_FLAGS_DEBUG "-O3")
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
