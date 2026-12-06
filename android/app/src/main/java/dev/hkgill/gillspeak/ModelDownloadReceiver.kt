@@ -22,6 +22,8 @@ class ModelDownloadReceiver : BroadcastReceiver() {
             // Gemma's 2.6 GB can take longer than a broadcast may run. If the process is stopped part way, opening
             // the app finds the finished download and installs it again.
             LocalLlm.owns(app, id) -> LocalLlm.install(app)
+            // S1-mini's 484 MB is checked and copied in a few seconds.
+            S1Mini.owns(app, id) -> goAsync().let { pending -> S1Mini.install(app) { pending.finish() } }
         }
     }
 

@@ -134,7 +134,9 @@ class MicController(private val context: Context, private val ui: Ui) {
         lastWarm = now
         worker.execute {
             runCatching { LocalAsr.warm(context) }
-            if (settings.localPolish) runCatching { LocalLlm.warm(context) }
+            if (settings.localPolish) runCatching {
+                if (settings.polishModel == PolishModel.S1_MINI) S1Mini.warm(context) else LocalLlm.warm(context)
+            }
         }
     }
 

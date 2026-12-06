@@ -15,6 +15,7 @@ Dictation for Android: hold the mic, talk, let go, and clean text lands in the f
 
 - **Nothing leaves your phone.** There are no cloud options. Choose the speech model in **Speech and understanding**: Parakeet TDT 0.6B v3 (the default, ~640 MB, English and 24 other European languages) or [Cactus Whistle](https://huggingface.co/Cactus-Compute/whistle) (16.9 MB, English, German, French, Spanish, Italian, Dutch and Polish). Each runs on the phone, followed by the same clean-up rules. Downloads use Android's DownloadManager (Wi-Fi only, resumable), and each file is SHA256-checked. You can keep both downloaded and switch with **Use Parakeet** or **Use Whistle**; the selection applies to the keyboard, bubble and voice commands. The models' downloads are the only time the app uses the network.
 - **Optional polish with Gemma 4 E2B** on the phone: the desktop's clean-up prompt, gate and validator, ported to Kotlin. If a polished text fails validation, the rules-cleaned transcript is inserted instead.
+- **Or polish with [S1-mini](https://huggingface.co/superwhisper/s1-mini) by Superwhisper** (484 MB, English only): a 0.6B model trained only to clean up dictation (fillers, "no wait" corrections, punctuation, numbers). It runs on the CPU through llama.cpp, about half a second a sentence on a laptop CPU, and its output goes through the same validator. Choose it with **Polish with S1-mini** or **Polish with Gemma**; Gemma still handles voice commands.
 - Keyboard: ⌨ goes back to your previous keyboard, ↶ removes the last dictation, and a failed request keeps the audio: tap the status line to retry.
 - The app's home screen shows what still needs setting up, then one row per section with its current value: speech and understanding, bubble, snooze, words and keys, and recent dictations (the last 30, kept only on the phone). Light and dark; on a foldable's inner screen the list and the open section sit side by side.
 
@@ -138,6 +139,10 @@ Without the `release.*` settings, `assembleRelease` produces an unsigned `app-re
   adb shell am broadcast -n dev.hkgill.gillspeak/.DebugReceiver --ez download_model true
   adb logcat -s gillspeak
   ```
+
+### S1-mini runtime
+
+Gradle fetches the llama.cpp v1.1.1 source tarball from GitHub, checks its SHA256 and builds it through CMake (CPU only, `armv8.2-a+dotprod+fp16`); a small JNI bridge (`s1mini_jni.cpp`) runs greedy decoding. The app downloads the Q4_K_M GGUF from a pinned Hugging Face revision and checks its SHA256. The prompt is the model card's system prompt and control line, word for word (`S1MiniTest` pins it). S1-mini's licence is Apache 2.0 plus a naming term: it must always be called "S1-mini" by "Superwhisper". Its LICENSE and NOTICE, and llama.cpp's MIT licence, are bundled in the app's assets. The model is released after ten idle minutes.
 
 ### Whistle runtime
 
