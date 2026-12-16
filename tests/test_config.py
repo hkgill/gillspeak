@@ -72,9 +72,13 @@ def test_shipped_defaults_are_the_tested_setup():
     assert not cfg.llm.model.endswith("latest") and cfg.llm.model == "gemini-3.5-flash-lite"
     assert cfg.audio.keep_mic_open is False
     assert cfg.hotkey.hold_to_talk is True and cfg.hotkey.keyd_socket == "/run/gillspeak-keyd/socket"
+    assert cfg.hotkey.mouse_buttons == [3, 4]
 
 
 def test_hotkey_section_types_are_checked():
     with pytest.raises(ConfigError):
         from_dict({"hotkey": {"hold_to_talk": "yes"}})
     assert from_dict({"hotkey": {"hold_to_talk": False}}).hotkey.hold_to_talk is False
+    with pytest.raises(ConfigError):
+        from_dict({"hotkey": {"mouse_buttons": ["side"]}})
+    assert from_dict({"hotkey": {"mouse_buttons": []}}).hotkey.mouse_buttons == []

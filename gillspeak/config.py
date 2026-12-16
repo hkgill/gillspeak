@@ -88,6 +88,7 @@ restore_delay_ms = 400
 [hotkey]
 hold_to_talk = true                       # Linux: Right Ctrl + Right Alt (gillspeak-keyd). Mac: Right Control + Right Option
 keyd_socket = "/run/gillspeak-keyd/socket"
+mouse_buttons = [3, 4]                    # Mac: hold either side button to dictate. [] turns that off. 0 is the left button.
 
 [history]
 keep_days = 30                            # 0 = metrics only, no text stored
@@ -216,10 +217,15 @@ class InjectConfig:
     app_chords: dict[str, str] = field(default_factory=_default_app_chords)
 
 
+def _default_mouse_buttons() -> list[int]:
+    return [3, 4]
+
+
 @dataclass
 class HotkeyConfig:
     hold_to_talk: bool = True
     keyd_socket: str = "/run/gillspeak-keyd/socket"
+    mouse_buttons: list[int] = field(default_factory=_default_mouse_buttons)
 
 
 @dataclass
@@ -309,6 +315,9 @@ class Config:
             raise ConfigError(f"vad.engine must be silero or energy (got {self.vad.engine!r})")
         if self.postprocess.timeout_s <= 0:
             raise ConfigError(f"postprocess.timeout_s must be above 0 (got {self.postprocess.timeout_s!r})")
+        buttons = self.hotkey.mouse_buttons
+        if not isinstance(buttons, list) or not all(isinstance(b, int) and not isinstance(b, bool) and 0 <= b <= 31 for b in buttons):
+            raise ConfigError(f"hotkey.mouse_buttons must be button numbers from 0 to 31 (got {buttons!r})")
         if "default" not in self.modes:
             raise ConfigError("[modes] must define 'default'")
         self.llm.extra_generation_dict()

@@ -1,7 +1,16 @@
 """Right Control + Right Option becomes the same hold events as gillspeak-keyd."""
 
 from gillspeak.keyd import HoldDetector
-from gillspeak.machotkey import FLAGS_CHANGED, KEY_DOWN, RIGHT_CONTROL, RIGHT_OPTION, event_value
+from gillspeak.machotkey import (
+    FLAGS_CHANGED,
+    KEY_DOWN,
+    OTHER_DOWN,
+    OTHER_UP,
+    RIGHT_CONTROL,
+    RIGHT_OPTION,
+    MouseTrigger,
+    event_value,
+)
 
 
 def feed(detector, kind, keycode, flags, now):
@@ -33,3 +42,14 @@ def test_another_key_cancels_an_active_hold():
 def test_modifier_release_is_a_key_up():
     assert event_value(FLAGS_CHANGED, RIGHT_CONTROL, 0) == 0
     assert event_value(FLAGS_CHANGED, RIGHT_OPTION, 0x40) == 1
+
+
+def test_either_side_button_holds_to_talk_and_is_swallowed():
+    mouse = MouseTrigger((3, 4))
+    assert mouse.event(OTHER_DOWN, 3) == ["down", "start"]
+    assert mouse.swallows(OTHER_DOWN, 3)
+    assert mouse.event(OTHER_DOWN, 4) == []  # already holding
+    assert mouse.event(OTHER_UP, 3) == []  # the other side button is still down
+    assert mouse.event(OTHER_UP, 4) == ["end", "up"]
+    assert not mouse.swallows(OTHER_DOWN, 0)
+    assert mouse.event(KEY_DOWN, 3) == []

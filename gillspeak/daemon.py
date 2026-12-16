@@ -377,14 +377,16 @@ class Daemon:
     def _sync_mac_hotkey(self) -> None:
         from .machotkey import start_mac_hotkey
 
-        if self._mac is not None and not self.cfg.hotkey.hold_to_talk:
+        buttons = tuple(self.cfg.hotkey.mouse_buttons)
+        changed = self._mac is not None and getattr(self._mac, "mouse_buttons", buttons) != buttons
+        if self._mac is not None and (not self.cfg.hotkey.hold_to_talk or changed):
             self._mac.stop()
             self._mac = None
             self._chord_released_by_disconnect()
             if self.holding:
                 self._spawn(self.cancel())
         if self.cfg.hotkey.hold_to_talk and self._mac is None:
-            self._mac = start_mac_hotkey(self._on_mac_event)
+            self._mac = start_mac_hotkey(self._on_mac_event, buttons)
 
     def _on_mac_event(self, event: str) -> None:
         loop = self._loop

@@ -1,7 +1,8 @@
 """Hold Right Control + Right Option to dictate. The same events gillspeak-keyd emits on Linux.
 
-The listener is listen-only: it never swallows a key. It needs Accessibility permission,
-because that is what macOS requires to watch and to post the paste shortcut.
+The listener does not swallow keyboard keys. A configured mouse button is swallowed, so that
+click does not also do what the button usually does. It needs Accessibility permission,
+because that is what macOS requires to watch input and to post the paste shortcut.
 """
 
 from __future__ import annotations
@@ -23,6 +24,10 @@ RIGHT_OPTION = 0x3D
 KEY_DOWN = 10
 KEY_UP = 11
 FLAGS_CHANGED = 12
+LEFT_DOWN, LEFT_UP = 1, 2
+RIGHT_DOWN, RIGHT_UP = 3, 4
+OTHER_DOWN, OTHER_UP = 25, 26
+MOUSE_BUTTON = 3  # kCGMouseEventButtonNumber
 TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)  # timeout, or the user turned the tap off
 # Device-dependent bits inside CGEvent flags (IOKit IOLLEvent.h). CGEventGetFlags includes them.
 MODIFIER_MASK = {
@@ -52,6 +57,49 @@ def event_value(kind: int, keycode: int, flags: int) -> int | None:
     return None
 
 
+class MouseTrigger:
+    """Hold any configured button to dictate. Press starts immediately; release pastes.
+
+    Button 0 is the left button, 1 is right, 2 is the middle button, and 3 and 4 are
+    the side buttons on most mice.
+    """
+
+    def __init__(self, buttons: tuple[int, ...] = (3, 4)):
+        self.buttons = frozenset(buttons)
+        self.held: set[int] = set()
+        self.active = False
+
+    def event(self, kind: int, button: int) -> list[str]:
+        if button not in self.buttons or kind not in (LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP, OTHER_DOWN, OTHER_UP):
+            return []
+        if kind in (LEFT_DOWN, RIGHT_DOWN, OTHER_DOWN):
+            first = not self.held
+            self.held.add(button)
+            if first:
+                self.active = True
+                return ["down", "start"]
+            return []
+        self.held.discard(button)
+        if self.active and not self.held:
+            self.active = False
+            return ["end", "up"]
+        return []
+
+    def swallows(self, kind: int, button: int) -> bool:
+        return button in self.buttons and kind in (LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP, OTHER_DOWN, OTHER_UP)
+
+
+def button_index(kind: int, reported: int | None = None) -> int | None:
+    """Which button a mouse event is for. Left and right have their own event types."""
+    if kind in (LEFT_DOWN, LEFT_UP):
+        return 0
+    if kind in (RIGHT_DOWN, RIGHT_UP):
+        return 1
+    if kind in (OTHER_DOWN, OTHER_UP):
+        return reported
+    return None
+
+
 def accessibility_trusted() -> bool:
     if sys.platform != "darwin":
         return False
@@ -66,9 +114,11 @@ def accessibility_trusted() -> bool:
 class HotkeySession:
     """Runs the event tap on a background thread and calls on_event with hold events."""
 
-    def __init__(self, on_event: Callable[[str], None], hold_s: float = 0.3):
+    def __init__(self, on_event: Callable[[str], None], mouse_buttons: tuple[int, ...] = (3, 4), hold_s: float = 0.3):
         self.on_event = on_event
+        self.mouse_buttons = tuple(mouse_buttons)
         self._detector = HoldDetector(keys=(RIGHT_CONTROL, RIGHT_OPTION), hold_s=hold_s)
+        self._mouse = MouseTrigger(self.mouse_buttons)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._callback: Any = None
@@ -132,7 +182,8 @@ class HotkeySession:
                 if self._stop.wait(5):
                     return
                 continue
-            log.info("hold-to-talk on (Right Control + Right Option)")
+            extra = f", mouse buttons {', '.join(str(b) for b in self.mouse_buttons)}" if self.mouse_buttons else ""
+            log.info("hold-to-talk on (Right Control + Right Option%s)", extra)
             self._pump()
             self._tap = None
             if self._stop.is_set():
@@ -143,8 +194,12 @@ class HotkeySession:
         if not accessibility_trusted():
             return False
         mask = (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED)
+        if self.mouse_buttons:
+            mask |= (1 << LEFT_DOWN) | (1 << LEFT_UP) | (1 << RIGHT_DOWN) | (1 << RIGHT_UP) | (1 << OTHER_DOWN) | (1 << OTHER_UP)
+        # A swallowing tap (options 0) is only used when a mouse button is the trigger, so a key is never eaten.
+        options = 0 if self.mouse_buttons else 1
         self._callback = self._callback_type(self._on_tap)
-        tap = self._cg.CGEventTapCreate(1, 0, 1, ctypes.c_uint64(mask), self._callback, None)
+        tap = self._cg.CGEventTapCreate(1, 0, options, ctypes.c_uint64(mask), self._callback, None)
         if not tap:
             return False
         source = self._cf.CFMachPortCreateRunLoopSource(None, tap, 0)
@@ -167,10 +222,17 @@ class HotkeySession:
             for name in self._detector.tick(time.monotonic()):
                 self.on_event(name)
 
-    def _on_tap(self, _proxy: int, kind: int, event: int, _refcon: int) -> int:
+    def _on_tap(self, _proxy: int, kind: int, event: int, _refcon: int) -> int | None:
         try:
             if kind in TAP_DISABLED and self._tap is not None and self._cg is not None:
                 self._cg.CGEventTapEnable(self._tap, True)
+                return event
+            button = button_index(kind, int(self._cg.CGEventGetIntegerValueField(event, MOUSE_BUTTON)) if kind in (OTHER_DOWN, OTHER_UP) else None)
+            if button is not None:
+                for name in self._mouse.event(kind, button):
+                    self.on_event(name)
+                if self._mouse.swallows(kind, button):
+                    return None
                 return event
             value = event_value(kind, int(self._cg.CGEventGetIntegerValueField(event, 9)), int(self._cg.CGEventGetFlags(event)))
             if value is None:
@@ -183,7 +245,7 @@ class HotkeySession:
         return event
 
 
-def start_mac_hotkey(on_event: Callable[[str], None]) -> HotkeySession:
-    session = HotkeySession(on_event)
+def start_mac_hotkey(on_event: Callable[[str], None], mouse_buttons: tuple[int, ...] = (3, 4)) -> HotkeySession:
+    session = HotkeySession(on_event, mouse_buttons)
     session.start()
     return session

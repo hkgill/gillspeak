@@ -587,7 +587,7 @@ async def test_darwin_reload_stops_the_mac_listener(make_daemon, monkeypatch):
         def stop(self):
             started.append("stop")
 
-    def start(on_event):
+    def start(on_event, mouse_buttons=()):
         started.append("start")
         return FakeSession()
 

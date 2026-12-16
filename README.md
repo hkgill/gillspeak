@@ -68,7 +68,7 @@ Each model is downloaded once and SHA256-checked; after that everything works of
 
 ## 🍎 Mac
 
-Hold **Right Control + Right Option**, speak, and let go. The text is pasted into whatever you were typing, and your previous clipboard comes back. A dark pill with lime sound bars sits at the bottom of the screen while you talk. Parakeet runs on the Mac. Nothing is uploaded unless you turn on the optional Gemini clean-up, and even then only the transcript text is sent.
+Hold **Right Control + Right Option**, or either side button on the mouse, speak, and let go. The text is pasted into whatever you were typing, and your previous clipboard comes back. A pill at the bottom of the screen shows a scrolling waveform while you talk, then a traveling line while the text is written. Parakeet runs on the Mac. Nothing is uploaded unless you turn on the optional Gemini clean-up, and even then only the transcript text is sent.
 
 ```bash
 git clone https://github.com/hkgill/gillspeak.git && cd gillspeak
@@ -78,7 +78,7 @@ gillspeak mac
 
 Download the speech model once with `gillspeak download-models` (about 640 MB), or use **Download speech model** in the menu. Dictation needs Accessibility permission so it can see the chord and press ⌘V: System Settings → Privacy & Security → Accessibility, then enable the app that runs gillspeakd. `gillspeak doctor` says whether that permission is missing.
 
-`paste_chord = "ctrl+v"` in the config is sent as ⌘V on Mac. The same dictionary, rules and history as the Linux app apply.
+`paste_chord = "ctrl+v"` in the config is sent as ⌘V on Mac. The side buttons are `hotkey.mouse_buttons` (3 and 4, the usual back and forward buttons); set that to `[]` to leave them alone. The same dictionary, rules and history as the Linux app apply.
 
 ## 🐧 Linux desktop
 

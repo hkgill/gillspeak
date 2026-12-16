@@ -14,8 +14,12 @@ let night = NSColor(calibratedRed: 0.07, green: 0.08, blue: 0.06, alpha: 0.94)
 let dotRed = NSColor(calibratedRed: 0.90, green: 0.25, blue: 0.22, alpha: 1)
 
 final class Levels: NSObject {
+    /// Three seconds of 10 ms frames. A skipped sequence number starts a new recording.
+    private let capacity = 300
     private let lock = NSLock()
-    private var peaks: [CGFloat] = [0.15, 0.15, 0.15]
+    private var history: [Float] = []
+    private var latest: Float = -120
+    private var lastSeq: UInt32?
     private var running = true
 
     func start() {
@@ -30,10 +34,10 @@ final class Levels: NSObject {
         lock.unlock()
     }
 
-    func bars() -> [CGFloat] {
+    func snapshot() -> (history: [Float], latest: Float) {
         lock.lock()
         defer { lock.unlock() }
-        return peaks
+        return (history, latest)
     }
 
     private func stillRunning() -> Bool {
@@ -42,9 +46,17 @@ final class Levels: NSObject {
         return running
     }
 
-    private func push(_ peak: CGFloat) {
+    private func push(seq: UInt32, dbfs: Float) {
         lock.lock()
-        peaks = [peaks[1], peaks[2], min(1, max(0.12, peak))]
+        if let lastSeq, seq != lastSeq &+ 1 {
+            history.removeAll(keepingCapacity: true)
+        }
+        lastSeq = seq
+        history.append(dbfs)
+        if history.count > capacity {
+            history.removeFirst(history.count - capacity)
+        }
+        latest = dbfs
         lock.unlock()
     }
 
@@ -64,9 +76,9 @@ final class Levels: NSObject {
                 while buf.count >= 16 {
                     let frame = buf.prefix(16)
                     buf.removeFirst(16)
-                    let low = frame.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Float.self) }
-                    let high = frame.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: Float.self) }
-                    push(CGFloat(max(abs(low), abs(high))))
+                    let seq = frame.subdata(in: 0..<4).withUnsafeBytes { $0.load(as: UInt32.self) }
+                    let dbfs = frame.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: Float.self) }
+                    push(seq: seq, dbfs: dbfs)
                 }
             }
             close(fd)
@@ -75,44 +87,99 @@ final class Levels: NSObject {
 }
 
 final class PillView: NSView {
+    /// -48 dBFS is the center line (silence). 0 dBFS reaches the top and bottom edge.
+    private let centerDbfs: Float = -48
+    private let meterFloor: Float = -60
     var recording = false
-    var bars: [CGFloat] = [0.15, 0.15, 0.15]
-    var phase = 0
+    var history: [Float] = []
+    var latest: Float = -120
+    var meter: Float = -120
+    var held: Float = -120
+    var phase: CGFloat = 0
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 1, dy: 1)
-        let path = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+        let card = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
         night.setFill()
-        path.fill()
+        card.fill()
+
+        let wave = NSRect(x: 28, y: 10, width: bounds.width - 40, height: bounds.height - 18)
         if recording {
             dotRed.setFill()
             NSBezierPath(ovalIn: NSRect(x: 14, y: (bounds.height - 8) / 2, width: 8, height: 8)).fill()
-            for (i, level) in bars.enumerated() {
-                let h = max(6, (bounds.height - 16) * level)
-                let bar = NSRect(x: 32 + CGFloat(i) * 14, y: (bounds.height - h) / 2, width: 6, height: h)
-                lime.setFill()
-                NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
-            }
+            drawWave(in: wave, samples: history)
+            drawMeter(in: NSRect(x: wave.minX, y: 6, width: wave.width, height: 3))
         } else {
-            for i in 0..<3 {
-                let on = i == phase % 3
-                (on ? lime : lime.withAlphaComponent(0.35)).setFill()
-                let dot = NSRect(x: 28 + CGFloat(i) * 16, y: (bounds.height - 8) / 2, width: 8, height: 8)
-                NSBezierPath(ovalIn: dot).fill()
-            }
+            drawTravelingWave(in: wave)
         }
+    }
+
+    /// Loudness as a fraction of the distance from the center line to the edge.
+    private func reach(_ dbfs: Float) -> CGFloat {
+        CGFloat(min(1, max(0, (dbfs - centerDbfs) / -centerDbfs)))
+    }
+
+    private func drawWave(in wave: NSRect, samples: [Float]) {
+        let columns = max(1, Int(wave.width))
+        let midY = wave.midY
+        let half = wave.height / 2
+        let shown = samples.suffix(columns)
+        let startX = wave.maxX - CGFloat(shown.count)
+        NSColor.white.withAlphaComponent(0.18).setStroke()
+        let center = NSBezierPath()
+        center.move(to: NSPoint(x: wave.minX, y: midY))
+        center.line(to: NSPoint(x: wave.maxX, y: midY))
+        center.lineWidth = 1
+        center.stroke()
+        lime.setFill()
+        for (i, sample) in shown.enumerated() {
+            let h = max(1, half * reach(sample))
+            let column = NSRect(x: startX + CGFloat(i), y: midY - h, width: 1, height: h * 2)
+            NSBezierPath(rect: column).fill()
+        }
+    }
+
+    private func drawMeter(in bar: NSRect) {
+        NSColor.white.withAlphaComponent(0.12).setFill()
+        NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
+        let span = 0 - meterFloor
+        let fill = CGFloat(min(1, max(0, (meter - meterFloor) / span)))
+        let color: NSColor = meter >= -3 ? dotRed : (meter >= -12 ? NSColor(calibratedRed: 0.95, green: 0.72, blue: 0.20, alpha: 1) : lime)
+        color.setFill()
+        NSBezierPath(rect: NSRect(x: bar.minX, y: bar.minY, width: max(2, bar.width * fill), height: bar.height)).fill()
+        let tick = CGFloat(min(1, max(0, (held - meterFloor) / span)))
+        NSColor.white.setFill()
+        NSBezierPath(rect: NSRect(x: bar.minX + bar.width * tick, y: bar.minY - 1, width: 2, height: bar.height + 2)).fill()
+    }
+
+    private func drawTravelingWave(in wave: NSRect) {
+        let path = NSBezierPath()
+        let midY = wave.midY
+        let amp = wave.height * 0.28
+        path.move(to: NSPoint(x: wave.minX, y: midY))
+        var x = wave.minX
+        while x <= wave.maxX {
+            let y = midY + sin((x - wave.minX) * 0.08 + phase) * amp
+            path.line(to: NSPoint(x: x, y: y))
+            x += 2
+        }
+        lime.setStroke()
+        path.lineWidth = 2
+        path.lineCapStyle = .round
+        path.stroke()
     }
 }
 
 final class App: NSObject, NSApplicationDelegate {
     let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let panel = NSPanel(
-        contentRect: NSRect(x: 0, y: 0, width: 88, height: 40),
+        contentRect: NSRect(x: 0, y: 0, width: 280, height: 56),
         styleMask: [.borderless, .nonactivatingPanel],
         backing: .buffered,
         defer: false
     )
-    let pill = PillView(frame: NSRect(x: 0, y: 0, width: 88, height: 40))
+    let pill = PillView(frame: NSRect(x: 0, y: 0, width: 280, height: 56))
+    var lastTick = CACurrentMediaTime()
     let levels = Levels()
     var timer: Timer?
     var shown = false
@@ -158,10 +225,20 @@ final class App: NSObject, NSApplicationDelegate {
     func tick() {
         let state = (try? String(contentsOfFile: statePath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "idle"
         let active = state == "recording" || state == "processing"
+        let now = CACurrentMediaTime()
+        let dt = min(0.1, now - lastTick)
+        lastTick = now
+        let snap = levels.snapshot()
         pill.recording = state == "recording"
-        pill.bars = levels.bars()
-        if state == "processing" {
-            pill.phase += 1
+        pill.history = snap.history
+        pill.latest = snap.latest
+        if state == "recording" {
+            if snap.latest > pill.meter { pill.meter = snap.latest }
+            else { pill.meter += (snap.latest - pill.meter) * Float(min(1, dt / 0.3)) }
+            if snap.latest >= pill.held { pill.held = snap.latest }
+            else { pill.held = max(snap.latest, pill.held - 12 * Float(dt)) }
+        } else {
+            pill.phase += CGFloat(dt) * 6
         }
         if active && !shown {
             place()

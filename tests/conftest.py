@@ -9,7 +9,7 @@ class _StoppedHotkey:
 @pytest.fixture(autouse=True)
 def no_mac_hotkey(monkeypatch):
     """Reload tests must not open a real Accessibility event tap."""
-    monkeypatch.setattr("gillspeak.machotkey.start_mac_hotkey", lambda on_event: _StoppedHotkey())
+    monkeypatch.setattr("gillspeak.machotkey.start_mac_hotkey", lambda on_event, mouse_buttons=(): _StoppedHotkey())
 
 
 @pytest.fixture(autouse=True)
