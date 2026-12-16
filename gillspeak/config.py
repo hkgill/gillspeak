@@ -67,7 +67,7 @@ casual = "Keep it short and conversational."
 
 [inject]
 method = "paste"                          # paste | type
-paste_chord = "ctrl+v"                    # ctrl+v | ctrl+shift+v
+paste_chord = "ctrl+v"                    # ctrl+v | ctrl+shift+v (on Mac, ctrl+v is sent as Command-V)
 settle_ms = 60
 restore_clipboard = true
 restore_delay_ms = 400
@@ -86,7 +86,7 @@ restore_delay_ms = 400
 "tui.*" = "ctrl+shift+v"
 
 [hotkey]
-hold_to_talk = true                       # hold Right Ctrl + Right Alt; needs gillspeak-keyd (scripts/install-keyd.sh)
+hold_to_talk = true                       # Linux: Right Ctrl + Right Alt (gillspeak-keyd). Mac: Right Control + Right Option
 keyd_socket = "/run/gillspeak-keyd/socket"
 
 [history]

@@ -10,7 +10,11 @@ from typing import Any
 
 from . import paths
 
-NOT_RUNNING = "gillspeakd is not running — systemctl --user start gillspeakd"
+
+def not_running_message() -> str:
+    if sys.platform == "darwin":
+        return "gillspeakd is not running — start it with `gillspeak mac`"
+    return "gillspeakd is not running — systemctl --user start gillspeakd"
 
 
 def send(request: dict[str, Any], timeout: float = 3.0) -> dict[str, Any]:
@@ -32,7 +36,7 @@ def _ipc(request: dict[str, Any], quiet: bool = True) -> int:
     try:
         resp = send(request)
     except (FileNotFoundError, ConnectionRefusedError):
-        print(NOT_RUNNING, file=sys.stderr)
+        print(not_running_message(), file=sys.stderr)
         return 2
     except (OSError, ValueError) as e:
         print(f"gillspeakd did not answer: {e}", file=sys.stderr)
@@ -137,6 +141,12 @@ def cmd_eval(a: argparse.Namespace) -> int:
     return run_eval(a.file, limit=a.limit, delay=a.delay, verbose=a.verbose, provider=a.provider)
 
 
+def cmd_mac(_a: argparse.Namespace) -> int:
+    from .macapp import launch
+
+    return launch()
+
+
 def cmd_agents(a: argparse.Namespace) -> int:
     from . import agents
 
@@ -193,6 +203,8 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--no-llm", action="store_true", help="skip Gemini checks")
     doc.add_argument("--no-mic", action="store_true", help="skip the 1 s microphone capture")
     doc.set_defaults(func=cmd_doctor)
+
+    sub.add_parser("mac", help="menu bar app: hold Right Control + Right Option, then the text is pasted").set_defaults(func=cmd_mac)
 
     b = sub.add_parser("bench", help="benchmark ASR engines on WAV files")
     b.add_argument("files", nargs="+")

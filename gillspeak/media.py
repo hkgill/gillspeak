@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sys
 from typing import Any
 
 from .inject import run
@@ -56,3 +57,47 @@ class MediaPauser:
             players, self._paused = self._paused, []
             for player in players:
                 await self._gdbus(player, OBJECT_PATH, f"{PLAYER_INTERFACE}.Play")
+
+
+class MacMediaPauser:
+    """Pause Music and Spotify while dictating. Never raises."""
+
+    APPS = ("Music", "Spotify")
+
+    def __init__(self, enabled: bool = True, runner: Any = run):
+        self.enabled = enabled
+        self._run = runner
+        self._paused: list[str] = []
+        self._lock = asyncio.Lock()
+
+    async def _osa(self, script: str) -> str | None:
+        try:
+            code, out, _ = await self._run(["osascript", "-e", script], timeout=TIMEOUT_S)
+        except (TimeoutError, OSError) as e:
+            log.debug("osascript failed: %s", e)
+            return None
+        return out.decode(errors="replace") if code == 0 else None
+
+    async def pause(self) -> None:
+        if not self.enabled:
+            return
+        async with self._lock:
+            for app in self.APPS:
+                running = await self._osa(f'tell application "System Events" to (name of processes) contains "{app}"')
+                if not running or "true" not in running.lower():
+                    continue
+                state = await self._osa(f'tell application "{app}" to player state as string')
+                if state and "playing" in state.lower() and await self._osa(f'tell application "{app}" to pause') is not None:
+                    self._paused.append(app)
+
+    async def resume(self) -> None:
+        async with self._lock:
+            apps, self._paused = self._paused, []
+            for app in apps:
+                await self._osa(f'tell application "{app}" to play')
+
+
+def make_pauser(enabled: bool = True) -> MediaPauser | MacMediaPauser:
+    if sys.platform == "darwin":
+        return MacMediaPauser(enabled)
+    return MediaPauser(enabled)

@@ -63,7 +63,22 @@ Each model is downloaded once and SHA256-checked; after that everything works of
 | KDE, Sway, Hyprland (Wayland) | ⚠️ Untested. Bind `gillspeak toggle` in your desktop's settings; hold-to-talk doesn't depend on the desktop |
 | X11 sessions | ⚠️ Code path exists (`xclip`, `xdotool`) but is only tested with fakes |
 | Debian / Ubuntu | ⚠️ Untested. May need `ydotool` 1.x; older 0.1.x releases use a different command syntax |
-| iOS, macOS, Windows | ❌ Not supported |
+| **macOS** | ✅ Menu bar app: hold Right Control + Right Option, and the text is pasted. See [Mac](#-mac) |
+| iOS, Windows | ❌ Not supported |
+
+## 🍎 Mac
+
+Hold **Right Control + Right Option**, speak, and let go. The text is pasted into whatever you were typing, and your previous clipboard comes back. A dark pill with lime sound bars sits at the bottom of the screen while you talk. Parakeet runs on the Mac. Nothing is uploaded unless you turn on the optional Gemini clean-up, and even then only the transcript text is sent.
+
+```bash
+git clone https://github.com/hkgill/gillspeak.git && cd gillspeak
+uv tool install --python 3.12 .
+gillspeak mac
+```
+
+Download the speech model once with `gillspeak download-models` (about 640 MB), or use **Download speech model** in the menu. Dictation needs Accessibility permission so it can see the chord and press ⌘V: System Settings → Privacy & Security → Accessibility, then enable the app that runs gillspeakd. `gillspeak doctor` says whether that permission is missing.
+
+`paste_chord = "ctrl+v"` in the config is sent as ⌘V on Mac. The same dictionary, rules and history as the Linux app apply.
 
 ## 🐧 Linux desktop
 

@@ -16,7 +16,7 @@ def test_not_running_exit_code(capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["toggle"])
     assert e.value.code == 2
-    assert "gillspeakd is not running — systemctl --user start gillspeakd" in capsys.readouterr().err
+    assert cli.not_running_message() in capsys.readouterr().err
 
 
 def test_parser():
@@ -125,3 +125,20 @@ def test_eval_default_set_ships_inside_the_package():
     assert Path(evaluate.__file__).parent in evaluate.DEFAULT_SET.parents
     a = cli.build_parser().parse_args(["eval"])
     assert a.file is None and a.delay == 4.0
+
+
+def test_mac_menu_source_ships_with_the_package():
+    from gillspeak.macapp import menu_source
+
+    assert menu_source().is_file()
+
+
+def test_darwin_socket_stays_in_application_support(monkeypatch):
+    from pathlib import Path
+
+    from gillspeak import paths
+
+    monkeypatch.delenv("GILLSPEAK_SOCKET", raising=False)
+    monkeypatch.setattr(paths.sys, "platform", "darwin")
+    monkeypatch.setattr(paths.Path, "home", staticmethod(lambda: Path("/Users/example")))
+    assert paths.socket_path() == Path("/Users/example/Library/Application Support/gillspeak/gillspeak.sock")

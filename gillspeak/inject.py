@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import fnmatch
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Protocol
 
@@ -19,6 +21,16 @@ CHORD_KEYS = {
     "ctrl+v": ["29:1", "47:1", "47:0", "29:0"],
     "ctrl+shift+v": ["29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
 }
+# The config keeps the Linux chord names. On Mac, ctrl+v is the paste shortcut, which is Command-V.
+MAC_PASTE = {
+    "ctrl+v": ("command", "v"),
+    "cmd+v": ("command", "v"),
+    "ctrl+shift+v": ("command", "shift", "v"),
+    "cmd+shift+v": ("command", "shift", "v"),
+}
+_VK_V = 0x09
+_FLAG_COMMAND = 0x100000
+_FLAG_SHIFT = 0x20000
 TYPE_MAX_CHARS = 200
 TEXT_MIME_HINTS = ("text/", "UTF8_STRING", "STRING", "TEXT")
 
@@ -185,6 +197,66 @@ class WaylandInjector(_ClipboardInjector):
             return False
 
 
+def post_command_chord(keys: tuple[str, ...]) -> None:
+    """Post V with Command (and Shift, when asked). Needs Accessibility permission."""
+    if sys.platform != "darwin":
+        raise OSError("Command-V is only posted on macOS")
+    flags = 0
+    if "command" in keys:
+        flags |= _FLAG_COMMAND
+    if "shift" in keys:
+        flags |= _FLAG_SHIFT
+    cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+    cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+    cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    down = cg.CGEventCreateKeyboardEvent(None, _VK_V, True)
+    up = cg.CGEventCreateKeyboardEvent(None, _VK_V, False)
+    if not down or not up:
+        raise OSError("could not create the paste key event")
+    try:
+        cg.CGEventSetFlags(down, flags)
+        cg.CGEventSetFlags(up, flags)
+        cg.CGEventPost(0, down)  # kCGHIDEventTap
+        cg.CGEventPost(0, up)
+    finally:
+        cf.CFRelease(down)
+        cf.CFRelease(up)
+
+
+class MacInjector(_ClipboardInjector):
+    def __init__(self, cfg: InjectConfig, poster=post_command_chord):
+        super().__init__(cfg)
+        self._poster = poster
+
+    async def _get_clipboard(self) -> str | None:
+        try:
+            code, out, _ = await run(["pbpaste"], timeout=1.0)
+            return out.decode("utf-8") if code == 0 else None
+        except (TimeoutError, OSError, UnicodeDecodeError):
+            return None
+
+    async def copy(self, text: str) -> None:
+        try:
+            code, _, err = await run(["pbcopy"], stdin=text.encode("utf-8"))
+        except (TimeoutError, OSError) as e:
+            raise InjectError(f"pbcopy failed: {e}", copied=False, kind="clipboard") from e
+        if code != 0:
+            raise InjectError(err.decode(errors="replace").strip() or f"pbcopy exited {code}", copied=False, kind="clipboard")
+
+    async def _paste(self, chord: str) -> None:
+        keys = MAC_PASTE.get(chord)
+        if keys is None:
+            raise InjectError(f"unknown chord {chord!r}", copied=True, kind="paste")
+        try:
+            await asyncio.to_thread(self._poster, keys)
+        except OSError as e:
+            raise InjectError(f"could not press ⌘V: {e}", copied=True, kind="paste") from e
+
+
 class X11Injector(_ClipboardInjector):
     async def _get_clipboard(self) -> str | None:
         try:
@@ -220,12 +292,17 @@ def session_type() -> str:
         return st
     if os.environ.get("WAYLAND_DISPLAY"):
         return "wayland"
+    if sys.platform == "darwin":
+        return "macos"
     if os.environ.get("DISPLAY"):
         return "x11"
     return "wayland"
 
 
 def make_injector(cfg: InjectConfig) -> _ClipboardInjector:
-    if session_type() == "x11":
+    st = session_type()
+    if st == "macos":
+        return MacInjector(cfg)
+    if st == "x11":
         return X11Injector(cfg)
     return WaylandInjector(cfg)

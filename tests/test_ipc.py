@@ -559,9 +559,10 @@ def _write_config(**sections):
     paths.config_file().write_text(text)
 
 
-async def test_reload_can_turn_hold_to_talk_off_and_on(make_daemon, tmp_path):
+async def test_reload_can_turn_hold_to_talk_off_and_on(make_daemon, tmp_path, monkeypatch):
     """Regression (Codex review #6): the keyd listener was only set up at startup, so
     hold_to_talk = false + `gillspeak reload` reported success but holds kept recording."""
+    monkeypatch.setattr("gillspeak.daemon.sys.platform", "linux")
     d = make_daemon()
     d.cfg.hotkey.keyd_socket = str(tmp_path / "keyd.sock")
     d.sync_hotkey()
@@ -576,6 +577,28 @@ async def test_reload_can_turn_hold_to_talk_off_and_on(make_daemon, tmp_path):
     assert (await d.handle({"cmd": "reload"}))["ok"]
     assert d._keyd is not None and d._keyd_socket == str(tmp_path / "other.sock")
     d._keyd.cancel()
+
+
+async def test_darwin_reload_stops_the_mac_listener(make_daemon, monkeypatch):
+    monkeypatch.setattr("gillspeak.daemon.sys.platform", "darwin")
+    started = []
+
+    class FakeSession:
+        def stop(self):
+            started.append("stop")
+
+    def start(on_event):
+        started.append("start")
+        return FakeSession()
+
+    monkeypatch.setattr("gillspeak.machotkey.start_mac_hotkey", start)
+    d = make_daemon()
+    d.sync_hotkey()
+    assert started == ["start"]
+    _write_config(**{"hold_to_talk = true": "hold_to_talk = false"})
+    assert (await d.handle({"cmd": "reload"}))["ok"]
+    assert started == ["start", "stop"]
+    assert d._mac is None
 
 
 async def test_reload_applies_retention_immediately(make_daemon):

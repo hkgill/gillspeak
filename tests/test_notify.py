@@ -100,3 +100,20 @@ async def test_notify_send_failure_is_swallowed(monkeypatch):
     n = Notifier()
     await n.info("hello")  # no exception
     assert n._id is None
+
+
+async def test_macos_uses_osascript_and_afplay(monkeypatch):
+    seen = []
+
+    async def fake_exec(*argv, **kw):
+        seen.append(list(argv))
+        return FakeProc()
+
+    monkeypatch.setattr(notify.shutil, "which", lambda tool: "/usr/bin/" + tool if tool in ("osascript", "afplay") else None)
+    monkeypatch.setattr(notify.asyncio, "create_subprocess_exec", fake_exec)
+    n = Notifier()
+    await n.listening()
+    await asyncio.sleep(0)
+    assert seen[0][:2] == ["osascript", "-e"]
+    assert "Listening" in seen[0][2]
+    assert any(c[0] == "afplay" for c in seen)

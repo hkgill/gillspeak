@@ -62,7 +62,20 @@ def run_doctor(skip_llm: bool = False, skip_mic: bool = False) -> int:
     # Session + tools
     st = session_type()
     r.line(OK, "session", st)
-    if st == "wayland":
+    if st == "macos":
+        for tool in ("pbcopy", "pbpaste", "osascript", "afplay"):
+            r.line(OK if shutil.which(tool) else FAIL, f"{tool} installed", hint=f"{tool} comes with macOS")
+        if cfg.hotkey.hold_to_talk:
+            from .machotkey import accessibility_trusted
+
+            if accessibility_trusted():
+                r.line(OK, "Accessibility", "hold Right Control + Right Option to dictate")
+            else:
+                r.line(
+                    WARN, "Accessibility", "not allowed yet",
+                    "System Settings → Privacy & Security → Accessibility, and enable the app that runs gillspeakd",
+                )
+    elif st == "wayland":
         for tool, pkg in (("wl-copy", "wl-clipboard"), ("wl-paste", "wl-clipboard"), ("ydotool", "ydotool")):
             r.line(OK if shutil.which(tool) else FAIL, f"{tool} installed", hint=f"sudo dnf install {pkg}")
         if shutil.which("wl-copy"):
@@ -91,12 +104,13 @@ def run_doctor(skip_llm: bool = False, skip_mic: bool = False) -> int:
         for tool in ("xclip", "xdotool"):
             r.line(OK if shutil.which(tool) else FAIL, f"{tool} installed", hint=f"sudo dnf install {tool}")
 
-    for tool, pkg in (("notify-send", "libnotify"), ("pw-play", "pipewire-utils")):
-        r.line(OK if shutil.which(tool) else WARN, f"{tool} installed", hint=f"sudo dnf install {pkg} (optional)")
+    if st != "macos":
+        for tool, pkg in (("notify-send", "libnotify"), ("pw-play", "pipewire-utils")):
+            r.line(OK if shutil.which(tool) else WARN, f"{tool} installed", hint=f"sudo dnf install {pkg} (optional)")
 
-    if cfg.hotkey.hold_to_talk:
-        check_keyd(r, cfg.hotkey.keyd_socket)
-    check_input_permissions(r)
+        if cfg.hotkey.hold_to_talk:
+            check_keyd(r, cfg.hotkey.keyd_socket)
+        check_input_permissions(r)
 
     # Daemon
     from .cli import send
@@ -105,7 +119,8 @@ def run_doctor(skip_llm: bool = False, skip_mic: bool = False) -> int:
         resp = send({"cmd": "status"}, timeout=1.0)
         r.line(OK, "gillspeakd running", f"{resp.get('state')} {resp.get('msg') or ''}".strip())
     except OSError:
-        r.line(WARN, "gillspeakd running", "not running", "systemctl --user enable --now gillspeakd")
+        hint = "`gillspeak mac`" if st == "macos" else "systemctl --user enable --now gillspeakd"
+        r.line(WARN, "gillspeakd running", "not running", hint)
 
     # Mic
     if not skip_mic:

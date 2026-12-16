@@ -4,7 +4,7 @@ import pytest
 
 from gillspeak import inject
 from gillspeak.config import InjectConfig
-from gillspeak.inject import CHORD_KEYS, InjectError, WaylandInjector, X11Injector, is_typeable
+from gillspeak.inject import CHORD_KEYS, InjectError, MacInjector, WaylandInjector, X11Injector, is_typeable
 
 
 class FakeRun:
@@ -160,6 +160,51 @@ def test_session_type(monkeypatch):
     assert isinstance(inject.make_injector(InjectConfig()), X11Injector)
     monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
     assert isinstance(inject.make_injector(InjectConfig()), WaylandInjector)
+    monkeypatch.delenv("XDG_SESSION_TYPE", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(inject.sys, "platform", "darwin")
+    assert inject.session_type() == "macos"
+    assert isinstance(inject.make_injector(InjectConfig()), MacInjector)
+
+
+class MacPaste:
+    def __init__(self, clipboard=None):
+        self.clipboard = clipboard
+        self.posted = []
+
+    async def __call__(self, argv, stdin=None, *, capture=True, timeout=3.0, env=None):
+        if argv[0] == "pbpaste":
+            if self.clipboard is None:
+                return 1, b"", b""
+            return 0, self.clipboard.encode(), b""
+        if argv[0] == "pbcopy":
+            self.clipboard = stdin.decode()
+            return 0, b"", b""
+        return 0, b"", b""
+
+
+async def test_mac_paste_uses_pbcopy_and_command_v(monkeypatch):
+    fake = MacPaste(clipboard="previous")
+    monkeypatch.setattr(inject, "run", fake)
+    posted = []
+    inj = MacInjector(cfg(), poster=lambda keys: posted.append(keys))
+    await inj.insert("Hello")
+    await inj._restore_task
+    assert posted == [("command", "v")]
+    assert fake.clipboard == "previous"
+
+
+async def test_mac_paste_failure_leaves_the_text_copied(monkeypatch):
+    fake = MacPaste()
+    monkeypatch.setattr(inject, "run", fake)
+
+    def boom(_keys):
+        raise OSError("not trusted")
+
+    with pytest.raises(InjectError) as e:
+        await MacInjector(cfg(), poster=boom).insert("keep me")
+    assert e.value.copied is True and e.value.kind == "paste"
+    assert fake.clipboard == "keep me"
 
 
 def test_ydotool_socket_discovery(monkeypatch, tmp_path):

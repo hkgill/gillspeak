@@ -1,6 +1,17 @@
 import pytest
 
 
+class _StoppedHotkey:
+    def stop(self) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def no_mac_hotkey(monkeypatch):
+    """Reload tests must not open a real Accessibility event tap."""
+    monkeypatch.setattr("gillspeak.machotkey.start_mac_hotkey", lambda on_event: _StoppedHotkey())
+
+
 @pytest.fixture(autouse=True)
 def isolated_xdg(tmp_path, monkeypatch):
     """Never touch the real ~/.config, ~/.local/share or the real daemon socket."""

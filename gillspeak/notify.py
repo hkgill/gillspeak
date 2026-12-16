@@ -11,20 +11,44 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 
+def _osa_string(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def sound_path(name: str) -> Path:
     return Path(str(resources.files("gillspeak").joinpath("assets", "sounds", f"{name}.wav")))
 
 
 class Notifier:
     def __init__(self, notifications: bool = True, sounds: bool = True):
+        self._mac = False
         self.notifications = notifications and shutil.which("notify-send") is not None
-        self.sounds = sounds and shutil.which("pw-play") is not None
+        if notifications and not self.notifications and shutil.which("osascript"):
+            self.notifications = True
+            self._mac = True
+        if shutil.which("pw-play"):
+            self._player: str | None = "pw-play"
+        elif shutil.which("afplay"):
+            self._player = "afplay"
+        else:
+            self._player = None
+        self.sounds = sounds and self._player is not None
         self._id: int | None = None
         self._lock = asyncio.Lock()
         self._sounds: set[asyncio.Task[None]] = set()  # keep references so playing sounds aren't garbage-collected
 
     async def _show(self, summary: str, body: str = "", *, urgency: str = "normal", timeout_ms: int = 0, transient: bool = True) -> None:
         if not self.notifications:
+            return
+        if self._mac:
+            script = f"display notification {_osa_string(body)} with title {_osa_string(summary)}"
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "osascript", "-e", script, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+                )
+                await asyncio.wait_for(proc.wait(), 2.0)
+            except (TimeoutError, OSError) as e:
+                log.debug("osascript failed: %s", e)
             return
         argv = ["notify-send", "-a", "gillspeak", "-u", urgency, "-t", str(timeout_ms), "--print-id"]
         if transient:
@@ -72,7 +96,7 @@ class Notifier:
 
     async def _play(self, path: Path) -> None:
         try:
-            proc = await asyncio.create_subprocess_exec("pw-play", str(path), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            proc = await asyncio.create_subprocess_exec(self._player or "pw-play", str(path), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             await proc.wait()
         except OSError as e:
             log.debug("pw-play failed: %s", e)

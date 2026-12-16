@@ -2,7 +2,7 @@
 
 import asyncio
 
-from gillspeak.media import MediaPauser
+from gillspeak.media import MacMediaPauser, MediaPauser
 
 SPOTIFY = "org.mpris.MediaPlayer2.spotify"
 BROWSER = "org.mpris.MediaPlayer2.chromium.instance42"
@@ -83,3 +83,33 @@ async def test_a_player_that_refuses_is_not_resumed_later():
     await media.pause()
     await media.resume()
     assert bus.commands == []
+
+
+class ScriptBus:
+    def __init__(self, answers):
+        self.answers = answers
+        self.scripts = []
+
+    async def __call__(self, argv, *, timeout):
+        script = argv[-1]
+        self.scripts.append(script)
+        for needle, reply in self.answers:
+            if needle in script:
+                return 0, reply, b""
+        return 1, b"", b""
+
+
+async def test_mac_pauser_pauses_only_what_is_playing_and_resumes_it():
+    bus = ScriptBus([
+        ('contains "Music"', b"true\n"),
+        ('application "Music" to player state', b"playing\n"),
+        ('application "Music" to pause', b"\n"),
+        ('application "Music" to play', b"\n"),
+        ('contains "Spotify"', b"false\n"),
+    ])
+    media = MacMediaPauser(runner=bus)
+    await media.pause()
+    await media.resume()
+    assert any("Music" in s and s.endswith("pause") for s in bus.scripts)
+    assert any("Music" in s and s.endswith("play") for s in bus.scripts)
+    assert not any("Spotify" in s and "pause" in s for s in bus.scripts)

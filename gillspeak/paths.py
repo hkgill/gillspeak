@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -59,6 +60,9 @@ def socket_path() -> Path:
     override = os.environ.get("GILLSPEAK_SOCKET")
     if override:
         return Path(override)
+    if sys.platform == "darwin":
+        # A stable path the menu bar app can find. Linux keeps the XDG runtime dir below.
+        return Path.home() / "Library" / "Application Support" / "gillspeak" / "gillspeak.sock"
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
         candidate = Path(f"/run/user/{os.getuid()}")

@@ -25,7 +25,7 @@ from .config import Config, Dictionary
 from .history import History, Record
 from .inject import InjectError, make_injector
 from .levels import LevelServer
-from .media import MediaPauser
+from .media import make_pauser
 from .notify import Notifier
 from .postprocess import PostProcessError, run_command
 from .rules import RulesEngine
@@ -81,7 +81,7 @@ class Daemon:
         self.history = history
         self.notifier = notifier or Notifier(cfg.notify.enabled, cfg.sounds.enabled)
         self.levels: LevelServer | None = None
-        self.media = media or MediaPauser(cfg.media.pause_while_recording)
+        self.media = media if media is not None else make_pauser(cfg.media.pause_while_recording)
         self._state_file: Path | None = None  # read by desktop indicators
         self._published_state: str | None = None
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
@@ -102,6 +102,7 @@ class Daemon:
         self._server: asyncio.base_events.Server | None = None
         self._worker: asyncio.Task[None] | None = None
         self._keyd: asyncio.Task[None] | None = None
+        self._mac: Any = None  # hold-to-talk session on macOS
         self._tasks: set[asyncio.Task[Any]] = set()
 
     # -- lifecycle -------------------------------------------------------------
@@ -150,7 +151,12 @@ class Daemon:
         except Exception as e:
             log.exception("startup failed")
             self.load_error = str(e)
-            hint = "Run `gillspeak download-models`" if isinstance(e, FileNotFoundError) else "See `journalctl --user -u gillspeakd`"
+            if isinstance(e, FileNotFoundError):
+                hint = "Run `gillspeak download-models`"
+            elif sys.platform == "darwin":
+                hint = "See the log from `gillspeak mac`"
+            else:
+                hint = "See `journalctl --user -u gillspeakd`"
             await self.notifier.error("gillspeak failed to start", f"{e}. {hint}")
         finally:
             self.ready.set()
@@ -204,6 +210,9 @@ class Daemon:
             await self._server.wait_closed()
         if self._worker:
             self._worker.cancel()
+        if self._mac is not None:
+            self._mac.stop()
+            self._mac = None
         if self._keyd:
             self._keyd.cancel()
         if self.recorder is not None:
@@ -350,7 +359,10 @@ class Daemon:
         self._set_chord(False)
 
     def sync_hotkey(self) -> None:
-        """Start, stop or re-point the gillspeak-keyd listener to match cfg.hotkey (startup and reload)."""
+        """Start, stop or re-point hold-to-talk to match cfg.hotkey (startup and reload)."""
+        if sys.platform == "darwin":
+            self._sync_mac_hotkey()
+            return
         want = self.cfg.hotkey.keyd_socket if self.cfg.hotkey.hold_to_talk else None
         if self._keyd is not None and (want is None or want != self._keyd_socket):
             self._keyd.cancel()
@@ -361,6 +373,24 @@ class Daemon:
         if want is not None and self._keyd is None:
             self._keyd_socket = want
             self._keyd = asyncio.create_task(self.keyd_listener(want))
+
+    def _sync_mac_hotkey(self) -> None:
+        from .machotkey import start_mac_hotkey
+
+        if self._mac is not None and not self.cfg.hotkey.hold_to_talk:
+            self._mac.stop()
+            self._mac = None
+            self._chord_released_by_disconnect()
+            if self.holding:
+                self._spawn(self.cancel())
+        if self.cfg.hotkey.hold_to_talk and self._mac is None:
+            self._mac = start_mac_hotkey(self._on_mac_event)
+
+    def _on_mac_event(self, event: str) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        asyncio.run_coroutine_threadsafe(self.on_hold(event), loop)
 
     async def on_hold(self, event: str) -> None:
         """down/up: chord physically held/released (pastes wait for up). start: begin recording
@@ -605,7 +635,8 @@ class Daemon:
         except InjectError as e:
             log.warning("inject: %s", e)
             if e.copied:
-                await self.notifier.error("Copied — press Ctrl+V", f"Auto-paste failed ({e.kind} not running?). Run `gillspeak doctor`")
+                shortcut = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
+                await self.notifier.error(f"Copied — press {shortcut}", f"Auto-paste failed ({e.kind}). Run `gillspeak doctor`")
                 return "copied"
             await self.notifier.error("Could not paste or copy the text", f"{e}. Use `gillspeak history -n 1` to retrieve it")
             return "failed"

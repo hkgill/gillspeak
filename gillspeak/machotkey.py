@@ -1,0 +1,189 @@
+"""Hold Right Control + Right Option to dictate. The same events gillspeak-keyd emits on Linux.
+
+The listener is listen-only: it never swallows a key. It needs Accessibility permission,
+because that is what macOS requires to watch and to post the paste shortcut.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import sys
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from .keyd import HoldDetector
+
+log = logging.getLogger("gillspeakd")
+
+RIGHT_CONTROL = 0x3E
+RIGHT_OPTION = 0x3D
+KEY_DOWN = 10
+KEY_UP = 11
+FLAGS_CHANGED = 12
+TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)  # timeout, or the user turned the tap off
+# Device-dependent bits inside CGEvent flags (IOKit IOLLEvent.h). CGEventGetFlags includes them.
+MODIFIER_MASK = {
+    0x3E: 0x00002000,  # right control
+    0x3B: 0x00000001,  # left control
+    0x3D: 0x00000040,  # right option
+    0x3A: 0x00000020,  # left option
+    0x37: 0x00000008,  # left command
+    0x36: 0x00000010,  # right command
+    0x38: 0x00000002,  # left shift
+    0x3C: 0x00000004,  # right shift
+    0x3F: 0x00800000,  # fn
+}
+
+
+def event_value(kind: int, keycode: int, flags: int) -> int | None:
+    """1 press, 0 release, or None when this event is not a key we track."""
+    if kind == KEY_DOWN:
+        return 1
+    if kind == KEY_UP:
+        return 0
+    if kind == FLAGS_CHANGED:
+        mask = MODIFIER_MASK.get(keycode)
+        if mask is None:
+            return None
+        return 1 if flags & mask else 0
+    return None
+
+
+def accessibility_trusted() -> bool:
+    if sys.platform != "darwin":
+        return False
+    try:
+        app = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    except OSError:
+        return False
+    app.AXIsProcessTrusted.restype = ctypes.c_bool
+    return bool(app.AXIsProcessTrusted())
+
+
+class HotkeySession:
+    """Runs the event tap on a background thread and calls on_event with hold events."""
+
+    def __init__(self, on_event: Callable[[str], None], hold_s: float = 0.3):
+        self.on_event = on_event
+        self._detector = HoldDetector(keys=(RIGHT_CONTROL, RIGHT_OPTION), hold_s=hold_s)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._callback: Any = None
+        self._tap: ctypes.c_void_p | None = None
+        self._runloop: ctypes.c_void_p | None = None
+        self._cg: Any = None
+        self._cf: Any = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="gillspeak-hotkey", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        cf, loop = self._cf, self._runloop
+        if cf is not None and loop:
+            cf.CFRunLoopStop(loop)
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    def _frameworks(self) -> bool:
+        if self._cg is not None:
+            return True
+        try:
+            cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        except OSError as e:
+            log.warning("hold-to-talk unavailable: %s", e)
+            return False
+        callback_type = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p)
+        cg.CGEventTapCreate.restype = ctypes.c_void_p
+        cg.CGEventTapCreate.argtypes = [
+            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint64, callback_type, ctypes.c_void_p,
+        ]
+        cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+        cg.CGEventGetIntegerValueField.restype = ctypes.c_int64
+        cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        cg.CGEventGetFlags.restype = ctypes.c_uint64
+        cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
+        cf.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
+        cf.CFMachPortCreateRunLoopSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
+        cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
+        cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFRunLoopRunInMode.restype = ctypes.c_int32
+        cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+        cf.CFRunLoopStop.argtypes = [ctypes.c_void_p]
+        self._callback_type = callback_type
+        self._cg, self._cf = cg, cf
+        self._mode = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
+        return True
+
+    def _run(self) -> None:
+        if not self._frameworks():
+            return
+        while not self._stop.is_set():
+            if not self._install_tap():
+                log.warning(
+                    "hold-to-talk needs Accessibility permission: System Settings → Privacy & Security → Accessibility, "
+                    "then enable the app running gillspeakd. Hold Right Control and Right Option."
+                )
+                if self._stop.wait(5):
+                    return
+                continue
+            log.info("hold-to-talk on (Right Control + Right Option)")
+            self._pump()
+            self._tap = None
+            if self._stop.is_set():
+                return
+            log.info("hold-to-talk tap ended; retrying")
+
+    def _install_tap(self) -> bool:
+        if not accessibility_trusted():
+            return False
+        mask = (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED)
+        self._callback = self._callback_type(self._on_tap)
+        tap = self._cg.CGEventTapCreate(1, 0, 1, ctypes.c_uint64(mask), self._callback, None)
+        if not tap:
+            return False
+        source = self._cf.CFMachPortCreateRunLoopSource(None, tap, 0)
+        if not source:
+            return False
+        loop = self._cf.CFRunLoopGetCurrent()
+        self._cf.CFRunLoopAddSource(loop, source, self._mode)
+        self._cg.CGEventTapEnable(tap, True)
+        self._tap = tap
+        self._runloop = loop
+        return True
+
+    def _pump(self) -> None:
+        while not self._stop.is_set():
+            delay = 5.0
+            deadline = self._detector.deadline()
+            if deadline is not None:
+                delay = max(0.01, deadline - time.monotonic())
+            self._cf.CFRunLoopRunInMode(self._mode, delay, False)
+            for name in self._detector.tick(time.monotonic()):
+                self.on_event(name)
+
+    def _on_tap(self, _proxy: int, kind: int, event: int, _refcon: int) -> int:
+        try:
+            if kind in TAP_DISABLED and self._tap is not None and self._cg is not None:
+                self._cg.CGEventTapEnable(self._tap, True)
+                return event
+            value = event_value(kind, int(self._cg.CGEventGetIntegerValueField(event, 9)), int(self._cg.CGEventGetFlags(event)))
+            if value is None:
+                return event
+            now = time.monotonic()
+            for name in self._detector.key(int(self._cg.CGEventGetIntegerValueField(event, 9)), value, now):
+                self.on_event(name)
+        except Exception:
+            log.exception("hold-to-talk")
+        return event
+
+
+def start_mac_hotkey(on_event: Callable[[str], None]) -> HotkeySession:
+    session = HotkeySession(on_event)
+    session.start()
+    return session

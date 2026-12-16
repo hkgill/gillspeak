@@ -186,6 +186,7 @@ async def test_listener_follows_socket_and_cancels_if_helper_dies(make_daemon, t
 import os  # noqa: E402
 import socket  # noqa: E402
 import stat as stat_mod  # noqa: E402
+import sys  # noqa: E402
 import time  # noqa: E402
 
 import pytest  # noqa: E402
@@ -277,6 +278,7 @@ def test_hold_is_broadcast_end_to_end(server):
     assert c.recv(4096) == b'{"event": "end"}\n{"event": "up"}\n'
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="Linux evdev helper; macOS does not wake select when a FIFO writer closes")
 def test_unplugged_keyboard_cancels_hold_and_does_not_spin(server):
     """Regression: EOF from a device used to leave it registered, spinning select() at 100% CPU."""
     server.scan()
