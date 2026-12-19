@@ -16,7 +16,7 @@ if [[ -e "$HOME/.config/systemd/user/murmurd.service" ]]; then
   note "murmurd user service"
 fi
 
-if command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^murmur '; then
+if command -v uv >/dev/null && grep -q '^murmur ' <<< "$(uv tool list 2>/dev/null || true)"; then
   uv tool uninstall murmur >/dev/null 2>&1 || true
   note "murmur command (uv tool)"
 fi
