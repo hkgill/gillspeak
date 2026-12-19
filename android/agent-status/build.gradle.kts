@@ -15,7 +15,7 @@ kotlin {
 
 dependencies {
     // Android ships org.json; the JVM build and tests use the reference implementation.
-    compileOnly("org.json:json:20240303")
-    testImplementation("org.json:json:20240303")
+    compileOnly("org.json:json:20260814")
+    testImplementation("org.json:json:20260814")
     testImplementation("junit:junit:4.13.2")
 }
