@@ -239,6 +239,22 @@ async def test_mac_puts_back_an_image_after_pasting(monkeypatch):
     assert fake.items == b"<png and file url>"
 
 
+async def test_mac_still_pastes_and_restores_the_text_when_the_clipboard_cannot_be_saved(monkeypatch):
+    fake = MacHelper(items=b"")
+    fake.clipboard = "previous"
+
+    async def runner(argv, *args, **kwargs):
+        if argv[1:2] == ["clip-save"]:
+            raise TimeoutError
+        return await fake(argv, *args, **kwargs)
+
+    monkeypatch.setattr(inject, "run", runner)
+    inj = MacInjector(cfg(), poster=lambda keys, code: None, helper=lambda: "/app/helper")
+    await inj.insert("Hello")
+    await inj._restore_task
+    assert fake.clipboard == "previous"
+
+
 async def test_mac_keeps_the_text_if_the_clipboard_was_empty(monkeypatch):
     fake = MacHelper(items=b"")
     monkeypatch.setattr(inject, "run", fake)

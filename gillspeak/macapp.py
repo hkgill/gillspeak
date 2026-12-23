@@ -215,7 +215,12 @@ def launch() -> int:
             "Stop it, then run `gillspeak mac` again.",
             file=sys.stderr,
         )
-    app = build_app()
+    try:
+        app = build_app()
+    except (OSError, subprocess.CalledProcessError) as e:
+        if app_path().exists():  # the old one is untouched, and was just quit: bring it back
+            subprocess.run(["open", str(app_path())])
+        raise SystemExit(f"gillspeak.app could not be put together: {e}") from e
     subprocess.run(["open", str(app)], check=True)
     print(f"gillspeak is in the menu bar ({app}). Hold {_keys_hint()} to dictate.")
     if _model_missing():

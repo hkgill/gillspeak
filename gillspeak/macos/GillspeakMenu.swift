@@ -393,7 +393,12 @@ final class Daemon {
     func start() {
         let fd = connectUnix(socketPath)
         if fd >= 0 {
-            close(fd)  // already running (started from a terminal?): use it as it is
+            close(fd)
+            // Already running (started from a terminal, or still shutting down): use it, and take over when it goes.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, !self.stopping, self.process == nil else { return }
+                self.start()
+            }
             return
         }
         spawn()
@@ -431,9 +436,9 @@ final class Daemon {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.start() }
     }
 
-    /// exited() starts it again two seconds after it quits.
+    /// It starts again by itself: exited() for our own, the check in start() for one we found running.
     func restartIfNotLoaded() {
-        guard process != nil, let msg = request(["cmd": "status"])?["msg"] as? String, msg.hasPrefix("error") else { return }
+        guard let msg = request(["cmd": "status"])?["msg"] as? String, msg.hasPrefix("error") else { return }
         _ = request(["cmd": "quit"])
     }
 
@@ -444,6 +449,10 @@ final class Daemon {
         let deadline = Date().addingTimeInterval(2)
         while task.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         if task.isRunning { task.terminate() }
+        // Still loading the model, it would only stop afterwards, holding the microphone with no app to show it.
+        let last = Date().addingTimeInterval(1)
+        while task.isRunning && Date() < last { Thread.sleep(forTimeInterval: 0.05) }
+        if task.isRunning { kill(task.processIdentifier, SIGKILL) }
     }
 }
 

@@ -75,7 +75,7 @@ jobs:
       - name: Build gillspeak.app
         run: |
           uv tool install --python 3.12 .
-          "$(uv tool dir)/gillspeak/bin/python" -c 'from gillspeak.macapp import build_app; print(build_app())'
+          "$(uv tool dir)/gillspeak/bin/python" -P -c 'from gillspeak.macapp import build_app; print(build_app())'
           codesign --verify --strict ~/Applications/gillspeak.app
           plutil -lint ~/Applications/gillspeak.app/Contents/Info.plist
       - name: Clipboard helper

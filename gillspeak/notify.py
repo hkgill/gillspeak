@@ -21,11 +21,9 @@ def sound_path(name: str) -> Path:
 
 class Notifier:
     def __init__(self, notifications: bool = True, sounds: bool = True):
-        self._mac = False
-        self.notifications = notifications and shutil.which("notify-send") is not None
-        if notifications and not self.notifications and shutil.which("osascript"):
-            self.notifications = True
-            self._mac = True
+        # Chosen even when notifications are off: a reload can turn them on.
+        self._mac = shutil.which("notify-send") is None and shutil.which("osascript") is not None
+        self.notifications = notifications and (self._mac or shutil.which("notify-send") is not None)
         if shutil.which("pw-play"):
             self._player: str | None = "pw-play"
         elif shutil.which("afplay"):
@@ -46,7 +44,12 @@ class Notifier:
                 proc = await asyncio.create_subprocess_exec(
                     "osascript", "-e", script, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
                 )
-                await asyncio.wait_for(proc.wait(), 2.0)
+                try:
+                    await asyncio.wait_for(proc.wait(), 2.0)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+                    raise
             except (TimeoutError, OSError) as e:
                 log.debug("osascript failed: %s", e)
             return

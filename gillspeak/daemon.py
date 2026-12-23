@@ -104,6 +104,7 @@ class Daemon:
         self._worker: asyncio.Task[None] | None = None
         self._keyd: asyncio.Task[None] | None = None
         self._mac: Any = None  # hold-to-talk session on macOS
+        self._mac_generation = 0
         self.on_quit: Callable[[], None] | None = None  # set by amain: the Mac menu's Quit stops the daemon too
         self._tasks: set[asyncio.Task[Any]] = set()
 
@@ -261,7 +262,12 @@ class Daemon:
         cmd = req.get("cmd")
         if cmd == "status":
             msg = "loading models" if not self.ready.is_set() else (f"error: {self.load_error}" if self.load_error else "")
-            return self._resp(True, msg)
+            resp = self._resp(True, msg)
+            if sys.platform == "darwin":
+                from .machotkey import accessibility_trusted
+
+                resp["accessibility"] = accessibility_trusted()  # ours: `gillspeak doctor` runs with the terminal's
+            return resp
         if cmd == "toggle":
             return await self.toggle(req)
         if cmd == "cancel":
@@ -385,19 +391,26 @@ class Daemon:
             getattr(self._mac, "mouse_buttons", buttons) != buttons or getattr(self._mac, "keys", keys) != keys
         )
         if self._mac is not None and (not self.cfg.hotkey.hold_to_talk or changed):
+            self._mac_generation += 1  # events it already queued are not for the next listener
             self._mac.stop()
             self._mac = None
             self._chord_released_by_disconnect()
             if self.holding:
                 self._spawn(self.cancel())
         if self.cfg.hotkey.hold_to_talk and self._mac is None:
-            self._mac = start_mac_hotkey(self._on_mac_event, buttons, keys)
+            generation = self._mac_generation
+            self._mac = start_mac_hotkey(lambda event: self._on_mac_event(event, generation), buttons, keys)
 
-    def _on_mac_event(self, event: str) -> None:
+    def _on_mac_event(self, event: str, generation: int) -> None:
         loop = self._loop
         if loop is None or loop.is_closed():
             return
-        asyncio.run_coroutine_threadsafe(self.on_hold(event), loop)
+
+        async def apply() -> None:
+            if generation == self._mac_generation:
+                await self.on_hold(event)
+
+        asyncio.run_coroutine_threadsafe(apply(), loop)
 
     async def on_hold(self, event: str) -> None:
         """down/up: chord physically held/released (pastes wait for up). start: begin recording

@@ -121,3 +121,22 @@ def test_a_running_app_is_asked_to_quit_before_it_is_replaced(monkeypatch):
     monkeypatch.setattr(macapp.os, "kill", kill)
     assert macapp.quit_running()
     assert killed == [(4242, signal.SIGTERM)]
+
+
+def test_the_old_app_is_opened_again_if_the_new_one_cannot_be_signed(tmp_path, monkeypatch):
+    app = tmp_path / "gillspeak.app"
+    app.mkdir()
+    opened = []
+
+    def refuse():
+        raise subprocess.CalledProcessError(1, ["codesign"])
+
+    monkeypatch.setattr(macapp.sys, "platform", "darwin")
+    monkeypatch.setattr(macapp, "menu_binary", lambda: None)
+    monkeypatch.setattr(macapp, "quit_running", lambda: True)
+    monkeypatch.setattr(macapp, "app_path", lambda: app)
+    monkeypatch.setattr(macapp, "build_app", refuse)
+    monkeypatch.setattr(macapp.subprocess, "run", lambda argv, **kw: opened.append(argv))
+    with pytest.raises(SystemExit, match="codesign"):
+        macapp.launch()
+    assert opened == [["open", str(app)]]

@@ -160,6 +160,9 @@ class HotkeySession:
         hold_s: float = 0.3,
     ):
         self.on_event = on_event
+        self._down: set[object] = set()  # triggers physically held
+        self._owner: object | None = None  # the trigger that started the dictation; only it can end it
+        self._readable: set[tuple[str, int]] = set()  # keys and buttons macOS has reported as held
         self.mouse_buttons = tuple(mouse_buttons)
         self.keys = tuple(keys)
         self._detectors = [HoldDetector(keys=parse_keys(k), hold_s=hold_s) for k in self.keys]
@@ -299,6 +302,35 @@ class HotkeySession:
             self._cf.CFRelease(source)
             self._cf.CFRelease(tap)
 
+    def _emit(self, trigger: object, name: str) -> None:
+        """Several triggers, one dictation: releasing a mouse button must not end what the keys started."""
+        if name == "down":
+            self._down.add(trigger)
+            if len(self._down) > 1:
+                return
+        elif name == "up":
+            self._down.discard(trigger)
+            if self._down:
+                return
+        elif name == "start":
+            if self._owner is not None:
+                return
+            self._owner = trigger
+        else:  # end, cancel
+            if self._owner is not trigger:
+                return
+            self._owner = None
+        self.on_event(name)
+
+    def _lost(self, kind: str, code: int) -> bool:
+        """Released without us seeing it. Believed only once macOS has reported this key as held: if it never
+        does for some keyboard's Fn, a dictation must not be cut off."""
+        held = self._key_held(code) if kind == "key" else self._button_held(code)
+        if held:
+            self._readable.add((kind, code))
+            return False
+        return (kind, code) in self._readable
+
     def _key_held(self, code: int) -> bool:
         return bool(self._cg.CGEventSourceKeyState(1, code))  # 1 = kCGEventSourceStateHIDSystemState: the real keyboard
 
@@ -317,13 +349,13 @@ class HotkeySession:
         now = time.monotonic()
         for det in self._detectors:
             for code in list(det.down):
-                if everything or not self._key_held(code):
+                if everything or self._lost("key", code):
                     for name in det.key(code, 0, now):
-                        self.on_event(name)
+                        self._emit(det, name)
         for button in list(self._mouse.held):
-            if everything or not self._button_held(button):
+            if everything or self._lost("button", button):
                 for name in self._mouse.event(OTHER_UP, button):
-                    self.on_event(name)
+                    self._emit(self._mouse, name)
 
     def _pump(self) -> None:
         checked = time.monotonic()
@@ -332,6 +364,9 @@ class HotkeySession:
             deadlines = [d for d in (det.deadline() for det in self._detectors) if d is not None]
             if deadlines:
                 delay = max(0.01, min(deadlines) - time.monotonic())
+            holding = bool(self._mouse.held) or any(det.down & det.keys for det in self._detectors)
+            if holding:
+                delay = min(delay, 0.5)  # look for a release that never arrived
             # True: return after each event. A key press sets a deadline, and it has to shorten this wait.
             self._cf.CFRunLoopRunInMode(self._mode, delay, True)
             now = time.monotonic()
@@ -339,9 +374,11 @@ class HotkeySession:
                 checked = now
                 if not accessibility_trusted():  # switched off meanwhile: a tap left behind can stall the mouse
                     return
+            if holding:
+                self._release_missed()
             for det in self._detectors:
                 for name in det.tick(now):
-                    self.on_event(name)
+                    self._emit(det, name)
 
     def _on_tap(self, _proxy: int, kind: int, event: int, _refcon: int) -> int | None:
         try:
@@ -353,7 +390,7 @@ class HotkeySession:
             button = button_index(kind, int(self._cg.CGEventGetIntegerValueField(event, MOUSE_BUTTON)) if kind in (OTHER_DOWN, OTHER_UP) else None)
             if button is not None:
                 for name in self._mouse.event(kind, button):
-                    self.on_event(name)
+                    self._emit(self._mouse, name)
                 if self._mouse.swallows(kind, button):
                     return None
                 return event
@@ -366,7 +403,7 @@ class HotkeySession:
                 if value and code in det.keys:
                     self._forget_stale_keys(det)
                 for name in det.key(code, value, now):
-                    self.on_event(name)
+                    self._emit(det, name)
         except Exception:
             log.exception("hold-to-talk")
         return event

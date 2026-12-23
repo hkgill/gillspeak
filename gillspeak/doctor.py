@@ -66,17 +66,15 @@ def run_doctor(skip_llm: bool = False, skip_mic: bool = False) -> int:
         for tool in ("pbcopy", "pbpaste", "osascript", "afplay"):
             r.line(OK if shutil.which(tool) else FAIL, f"{tool} installed", hint=f"{tool} comes with macOS")
         if cfg.hotkey.hold_to_talk:
-            from .machotkey import accessibility_trusted
-
             keys = " or ".join(k.replace("_", " ").replace("+", " + ") for k in cfg.hotkey.mac_keys) or "a mouse button"
-            if accessibility_trusted():
+            if mac_accessibility():
                 r.line(OK, "Accessibility", f"hold {keys} to dictate")
             else:
                 r.line(
                     WARN, "Accessibility", "not allowed yet",
                     "System Settings → Privacy & Security → Accessibility, and enable gillspeak (or the terminal that started gillspeakd)",
                 )
-            if "fn" in cfg.hotkey.mac_keys:
+            if any(k.strip() == "fn" for k in cfg.hotkey.mac_keys):
                 check_globe_key(r)
     elif st == "wayland":
         for tool, pkg in (("wl-copy", "wl-clipboard"), ("wl-paste", "wl-clipboard"), ("ydotool", "ydotool")):
@@ -210,6 +208,18 @@ def _check_gemini(r: Report, cfg: object) -> None:
 
     r.check("test generateContent", lambda: asyncio.run(one()),
             "check llm.extra_generation_config (thinking settings) against the Gemini docs for this model")
+
+
+def mac_accessibility() -> bool:
+    """gillspeakd's permission, when it runs. This process has the terminal's, which can differ."""
+    from .cli import send
+    from .machotkey import accessibility_trusted
+
+    try:
+        answer = send({"cmd": "status"}, timeout=1.0).get("accessibility")
+    except (OSError, ValueError):
+        answer = None
+    return answer if isinstance(answer, bool) else accessibility_trusted()
 
 
 GLOBE_ACTIONS = {0: "Do Nothing", 1: "Change Input Source", 2: "Show Emoji & Symbols", 3: "Start Dictation"}

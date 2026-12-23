@@ -95,7 +95,7 @@ Settings in `~/.config/gillspeak/config.toml`:
 - `hotkey.mouse_buttons`: mouse buttons to hold (3 and 4, the usual back and forward buttons). That click is not also sent to the app underneath. `[]` leaves the mouse alone.
 - `inject.paste_chord = "ctrl+v"` is sent as ⌘V, using the key that types V in your keyboard layout (Dvorak included).
 
-Dictated text is marked so clipboard managers such as Maccy or Raycast don't record it. Music and Spotify pause while you talk. The same dictionary, rules, snippets and history as the Linux app apply. The log is in `~/Library/Logs/gillspeak/gillspeakd.log` (menu → **Show log**).
+When your clipboard is put back after pasting, the dictated text is marked so clipboard managers such as Maccy or Raycast don't record it. If the clipboard was empty, or `inject.restore_clipboard` is off, the text stays on it as an ordinary copy. Music and Spotify pause while you talk. The same dictionary, rules, snippets and history as the Linux app apply. The log is in `~/Library/Logs/gillspeak/gillspeakd.log` (menu → **Show log**).
 
 ## 🐧 Linux desktop
 

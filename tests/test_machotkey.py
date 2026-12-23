@@ -116,6 +116,14 @@ def _session(held=()):
     return session, events
 
 
+def _hold_fn(session):
+    from gillspeak.machotkey import FN
+
+    det = session._detectors[0]
+    for name in det.key(FN, 1, 0.0) + det.tick(0.3):
+        session._emit(det, name)
+
+
 def test_a_key_released_inside_a_password_field_does_not_block_dictation():
     from gillspeak.machotkey import FN
 
@@ -141,17 +149,35 @@ def test_a_key_still_held_does_block_dictation():
 def test_lost_releases_end_the_dictation():
     from gillspeak.machotkey import FN
 
-    session, events = _session()
-    session._detectors[0].key(FN, 1, 0.0)
-    session._detectors[0].tick(0.3)
-    session._mouse.event(OTHER_DOWN, 3)
+    session, events = _session(held=[FN])
+    _hold_fn(session)
     session._release_missed()
-    assert events == ["end", "up", "end", "up"]
-    held, events = _session(held=[FN])
-    held._detectors[0].key(FN, 1, 0.0)
-    held._detectors[0].tick(0.3)
-    held._release_missed()
-    assert events == []  # still held: carry on
+    assert events == ["down", "start"]  # still held: carry on
+    session._cg.held.clear()
+    session._release_missed()
+    assert events == ["down", "start", "end", "up"]
+
+
+def test_a_key_macos_never_reports_as_held_is_not_cut_off():
+    session, events = _session(held=[])
+    _hold_fn(session)
+    session._release_missed()
+    assert events == ["down", "start"]
+
+
+def test_releasing_a_side_button_does_not_end_what_the_keys_started():
+    session, events = _session()
+    _hold_fn(session)
+    for kind in (OTHER_DOWN, OTHER_UP):
+        for name in session._mouse.event(kind, 3):
+            session._emit(session._mouse, name)
+    assert events == ["down", "start"]
+    det = session._detectors[0]
+    from gillspeak.machotkey import FN
+
+    for name in det.key(FN, 0, 2.0):
+        session._emit(det, name)
+    assert events == ["down", "start", "end", "up"]
 
 
 def test_each_event_wakes_the_listener(monkeypatch):

@@ -173,3 +173,15 @@ def test_globe_key_never_set_is_a_warning(monkeypatch, capsys):
     monkeypatch.setattr(doctor, "globe_key_action", lambda: None)
     doctor.check_globe_key(doctor.Report())
     assert "system default" in capsys.readouterr().out
+
+
+def test_accessibility_is_the_daemons_not_the_terminals(monkeypatch):
+    monkeypatch.setattr("gillspeak.machotkey.accessibility_trusted", lambda: True)
+    monkeypatch.setattr("gillspeak.cli.send", lambda req, timeout=3.0: {"ok": True, "accessibility": False})
+    assert doctor.mac_accessibility() is False
+
+    def not_running(req, timeout=3.0):
+        raise FileNotFoundError
+
+    monkeypatch.setattr("gillspeak.cli.send", not_running)
+    assert doctor.mac_accessibility() is True

@@ -324,11 +324,17 @@ class MacInjector(_ClipboardInjector):
         if helper is None:
             return await self._get_clipboard()
         try:
-            code, out, _ = await run([helper, "clip-save"], timeout=1.5)
+            code, out, _ = await run([helper, "clip-save"])
         except (TimeoutError, OSError) as e:
+            code, out = -1, b""
             log.debug("clip-save failed: %s", e)
-            return None  # leave the clipboard as the paste left it rather than guess
-        return out if code == 0 and out else None  # 3: the clipboard was empty
+        if code == 0 and out:
+            return out
+        if code == 3:
+            return None  # empty: nothing to put back
+        # Refusing to paste would lose the dictation to protect the clipboard; keep at least its text.
+        log.warning("could not save the whole clipboard before pasting; only its text comes back")
+        return await self._get_clipboard()
 
     async def _put_back(self, previous: object) -> None:
         helper = self._helper()
