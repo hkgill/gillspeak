@@ -60,6 +60,37 @@ jobs:
           uv build --wheel
           python3 -m zipfile -l dist/*.whl | grep -E 'gillspeak/(evals/llm_eval.jsonl|keyd.py|assets/sounds/start.wav)'
 
+  macos:
+    # The menu bar app: the suite, then a real build of gillspeak.app from the installed wheel.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install
+        run: |
+          uv venv -p 3.12
+          uv pip install -e '.[dev]'
+      - name: Test
+        run: .venv/bin/pytest -q
+      - name: Build gillspeak.app
+        run: |
+          uv tool install --python 3.12 .
+          "$(uv tool dir)/gillspeak/bin/python" -P -c 'from gillspeak.macapp import build_app; print(build_app())'
+          codesign --verify --strict ~/Applications/gillspeak.app
+          plutil -lint ~/Applications/gillspeak.app/Contents/Info.plist
+      - name: Clipboard helper
+        # A named pasteboard: exit 3 while it is empty, then what was saved comes back.
+        env:
+          GILLSPEAK_PASTEBOARD: gillspeak-ci
+        run: |
+          app=~/Applications/gillspeak.app/Contents/MacOS/gillspeak
+          printf 'héllo 👋' | "$app" clip-set
+          "$app" clip-save > saved.plist
+          printf 'other' | "$app" clip-set --transient
+          "$app" clip-restore < saved.plist
+          "$app" clip-save > again.plist
+          plutil -convert xml1 -o - again.plist | grep -q "$(printf 'héllo 👋' | base64)"
+
   android:
     # Unit tests (rules/validator port, prompt sync, agent status) and debug APKs: phone, watch app and watch face.
     # No API key: nothing calls Gemini.

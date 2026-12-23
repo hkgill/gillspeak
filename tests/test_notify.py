@@ -100,3 +100,26 @@ async def test_notify_send_failure_is_swallowed(monkeypatch):
     n = Notifier()
     await n.info("hello")  # no exception
     assert n._id is None
+
+
+async def test_macos_uses_osascript_and_afplay(monkeypatch):
+    seen = []
+
+    async def fake_exec(*argv, **kw):
+        seen.append(list(argv))
+        return FakeProc()
+
+    monkeypatch.setattr(notify.shutil, "which", lambda tool: "/usr/bin/" + tool if tool in ("osascript", "afplay") else None)
+    monkeypatch.setattr(notify.asyncio, "create_subprocess_exec", fake_exec)
+    n = Notifier()
+    await n.listening()
+    await asyncio.sleep(0)
+    assert seen[0][:2] == ["osascript", "-e"]
+    assert "Listening" in seen[0][2]
+    assert any(c[0] == "afplay" for c in seen)
+
+
+def test_mac_backend_is_chosen_even_when_notifications_start_switched_off(monkeypatch):
+    monkeypatch.setattr("gillspeak.notify.shutil.which", lambda tool: None if tool in ("notify-send", "pw-play") else f"/usr/bin/{tool}")
+    n = Notifier(notifications=False)
+    assert n._mac and not n.notifications  # a reload that turns them on then uses osascript

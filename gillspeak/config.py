@@ -67,7 +67,7 @@ casual = "Keep it short and conversational."
 
 [inject]
 method = "paste"                          # paste | type
-paste_chord = "ctrl+v"                    # ctrl+v | ctrl+shift+v
+paste_chord = "ctrl+v"                    # ctrl+v | ctrl+shift+v (on Mac, ctrl+v is sent as Command-V)
 settle_ms = 60
 restore_clipboard = true
 restore_delay_ms = 400
@@ -86,8 +86,10 @@ restore_delay_ms = 400
 "tui.*" = "ctrl+shift+v"
 
 [hotkey]
-hold_to_talk = true                       # hold Right Ctrl + Right Alt; needs gillspeak-keyd (scripts/install-keyd.sh)
+hold_to_talk = true                       # Linux: Right Ctrl + Right Alt (gillspeak-keyd). Mac: mac_keys below
 keyd_socket = "/run/gillspeak-keyd/socket"
+mac_keys = ["fn", "right_control+right_option"]  # Mac: hold any of these. For fn, set System Settings → Keyboard → Press 🌐 key to: Do Nothing
+mouse_buttons = [3, 4]                    # Mac: hold either side button to dictate. [] turns that off. 1 is the right button; the left (0) is not allowed.
 
 [history]
 keep_days = 30                            # 0 = metrics only, no text stored
@@ -216,10 +218,26 @@ class InjectConfig:
     app_chords: dict[str, str] = field(default_factory=_default_app_chords)
 
 
+def _default_mouse_buttons() -> list[int]:
+    return [3, 4]
+
+
+# Key names for hotkey.mac_keys; machotkey.KEY_NAMES maps them to key codes.
+MAC_KEY_NAMES = frozenset(
+    ("fn", "right_control", "left_control", "right_option", "left_option", "right_command", "left_command", "right_shift", "left_shift")
+)
+
+
+def _default_mac_keys() -> list[str]:
+    return ["fn", "right_control+right_option"]
+
+
 @dataclass
 class HotkeyConfig:
     hold_to_talk: bool = True
     keyd_socket: str = "/run/gillspeak-keyd/socket"
+    mouse_buttons: list[int] = field(default_factory=_default_mouse_buttons)
+    mac_keys: list[str] = field(default_factory=_default_mac_keys)
 
 
 @dataclass
@@ -309,6 +327,18 @@ class Config:
             raise ConfigError(f"vad.engine must be silero or energy (got {self.vad.engine!r})")
         if self.postprocess.timeout_s <= 0:
             raise ConfigError(f"postprocess.timeout_s must be above 0 (got {self.postprocess.timeout_s!r})")
+        buttons = self.hotkey.mouse_buttons
+        if not isinstance(buttons, list) or not all(isinstance(b, int) and not isinstance(b, bool) and 1 <= b <= 31 for b in buttons):
+            # 0 is the left button: holding it to talk would swallow every click.
+            raise ConfigError(f"hotkey.mouse_buttons must be button numbers from 1 to 31 (got {buttons!r})")
+        keys = self.hotkey.mac_keys
+        if not isinstance(keys, list) or not all(
+            isinstance(k, str) and k and all(n.strip() in MAC_KEY_NAMES for n in k.split("+")) for k in keys
+        ):
+            raise ConfigError(
+                f"hotkey.mac_keys must be a list such as [\"fn\", \"right_control+right_option\"]; "
+                f"key names: {', '.join(sorted(MAC_KEY_NAMES))} (got {keys!r})"
+            )
         if "default" not in self.modes:
             raise ConfigError("[modes] must define 'default'")
         self.llm.extra_generation_dict()

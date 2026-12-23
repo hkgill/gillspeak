@@ -2,7 +2,7 @@
 
 import asyncio
 
-from gillspeak.media import MediaPauser
+from gillspeak.media import MacMediaPauser, MediaPauser
 
 SPOTIFY = "org.mpris.MediaPlayer2.spotify"
 BROWSER = "org.mpris.MediaPlayer2.chromium.instance42"
@@ -83,3 +83,39 @@ async def test_a_player_that_refuses_is_not_resumed_later():
     await media.pause()
     await media.resume()
     assert bus.commands == []
+
+
+class ScriptBus:
+    def __init__(self, answers):
+        self.answers = answers
+        self.scripts = []
+
+    async def __call__(self, argv, *, timeout):
+        script = argv[-1]
+        self.scripts.append(script)
+        for needle, reply in self.answers:
+            if needle in script:
+                return 0, reply, b""
+        return 1, b"", b""
+
+
+async def test_mac_pauser_pauses_only_what_is_playing_and_resumes_it():
+    bus = ScriptBus([
+        ('application "Music" is running then\n', b"paused\n"),
+        ('application "Spotify" is running then\n', b"\n"),  # running but not playing, or not running
+        ('tell application "Music" to play', b"\n"),
+    ])
+    media = MacMediaPauser(runner=bus, installed=lambda app: True)
+    await media.pause()
+    assert media._paused == ["Music"]
+    await media.resume()
+    assert len(bus.scripts) == 3  # one script per app to pause, one to resume
+    assert bus.scripts[-1].startswith('if application "Music" is running')  # never reopens a quit app
+    assert not any("System Events" in s for s in bus.scripts)
+
+
+async def test_mac_pauser_never_scripts_an_app_that_is_not_installed():
+    bus = ScriptBus([])
+    media = MacMediaPauser(runner=bus, installed=lambda app: app == "Music")
+    await media.pause()
+    assert not any("Spotify" in s for s in bus.scripts)  # else macOS asks "Where is Spotify?"

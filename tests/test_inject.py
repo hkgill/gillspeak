@@ -4,7 +4,7 @@ import pytest
 
 from gillspeak import inject
 from gillspeak.config import InjectConfig
-from gillspeak.inject import CHORD_KEYS, InjectError, WaylandInjector, X11Injector, is_typeable
+from gillspeak.inject import CHORD_KEYS, InjectError, MacInjector, WaylandInjector, X11Injector, is_typeable
 
 
 class FakeRun:
@@ -160,6 +160,121 @@ def test_session_type(monkeypatch):
     assert isinstance(inject.make_injector(InjectConfig()), X11Injector)
     monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
     assert isinstance(inject.make_injector(InjectConfig()), WaylandInjector)
+    monkeypatch.delenv("XDG_SESSION_TYPE", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(inject.sys, "platform", "darwin")
+    assert inject.session_type() == "macos"
+    assert isinstance(inject.make_injector(InjectConfig()), MacInjector)
+
+
+class MacPaste:
+    def __init__(self, clipboard=None):
+        self.clipboard = clipboard
+        self.posted = []
+
+    async def __call__(self, argv, stdin=None, *, capture=True, timeout=3.0, env=None):
+        if argv[0] == "pbpaste":
+            if self.clipboard is None:
+                return 1, b"", b""
+            return 0, self.clipboard.encode(), b""
+        if argv[0] == "pbcopy":
+            assert env is not None and env["LANG"].endswith("UTF-8")  # else pbcopy garbles é and emoji
+            self.clipboard = stdin.decode()
+            return 0, b"", b""
+        return 0, b"", b""
+
+
+async def test_mac_paste_uses_pbcopy_and_command_v(monkeypatch):
+    fake = MacPaste(clipboard="previous")
+    monkeypatch.setattr(inject, "run", fake)
+    posted = []
+    # Dvorak: V is where QWERTY has the period key (0x2F)
+    inj = MacInjector(cfg(), poster=lambda keys, code: posted.append((keys, code)), find_keycode=lambda: 0x2F)
+    await inj.insert("Hello")
+    await inj._restore_task
+    assert posted == [(("command", "v"), 0x2F)]
+    assert fake.clipboard == "previous"
+
+
+async def test_mac_does_not_overwrite_an_image_on_the_clipboard_with_nothing(monkeypatch):
+    fake = MacPaste(clipboard="")  # pbpaste prints nothing when an image or file is copied
+    monkeypatch.setattr(inject, "run", fake)
+    inj = MacInjector(cfg(), poster=lambda keys, code: None)
+    await inj.insert("Hello")
+    assert inj._restore_task is None
+    assert fake.clipboard == "Hello"
+
+
+class MacHelper(MacPaste):
+    """gillspeak.app's clip-save / clip-set / clip-restore, on top of pbpaste."""
+
+    def __init__(self, items):
+        super().__init__()
+        self.items = items  # what clip-save prints: opaque bytes standing for every type on the clipboard
+        self.transient = False
+
+    async def __call__(self, argv, stdin=None, *, capture=True, timeout=3.0, env=None):
+        if argv[0] != "/app/helper":
+            if argv[0] == "pbpaste":
+                return (0, self.clipboard.encode(), b"") if self.clipboard else (0, b"", b"")
+            return await super().__call__(argv, stdin, capture=capture, timeout=timeout, env=env)
+        if argv[1] == "clip-save":
+            return (0, self.items, b"") if self.items else (3, b"", b"")
+        if argv[1] == "clip-set":
+            self.clipboard, self.items, self.transient = stdin.decode(), b"text:" + stdin, "--transient" in argv
+            return 0, b"", b""
+        if argv[1] == "clip-restore":
+            self.items, self.clipboard = stdin, None
+            return 0, b"", b""
+        raise AssertionError(argv)
+
+
+async def test_mac_puts_back_an_image_after_pasting(monkeypatch):
+    fake = MacHelper(items=b"<png and file url>")
+    monkeypatch.setattr(inject, "run", fake)
+    inj = MacInjector(cfg(), poster=lambda keys, code: None, helper=lambda: "/app/helper")
+    await inj.insert("Hello")
+    assert fake.clipboard == "Hello" and fake.transient  # clipboard managers skip it
+    await inj._restore_task
+    assert fake.items == b"<png and file url>"
+
+
+async def test_mac_still_pastes_and_restores_the_text_when_the_clipboard_cannot_be_saved(monkeypatch):
+    fake = MacHelper(items=b"")
+    fake.clipboard = "previous"
+
+    async def runner(argv, *args, **kwargs):
+        if argv[1:2] == ["clip-save"]:
+            raise TimeoutError
+        return await fake(argv, *args, **kwargs)
+
+    monkeypatch.setattr(inject, "run", runner)
+    inj = MacInjector(cfg(), poster=lambda keys, code: None, helper=lambda: "/app/helper")
+    await inj.insert("Hello")
+    await inj._restore_task
+    assert fake.clipboard == "previous"
+
+
+async def test_mac_keeps_the_text_if_the_clipboard_was_empty(monkeypatch):
+    fake = MacHelper(items=b"")
+    monkeypatch.setattr(inject, "run", fake)
+    inj = MacInjector(cfg(), poster=lambda keys, code: None, helper=lambda: "/app/helper")
+    await inj.insert("Hello")
+    assert inj._restore_task is None
+    assert fake.clipboard == "Hello" and not fake.transient  # it stays, so clipboard history may keep it
+
+
+async def test_mac_paste_failure_leaves_the_text_copied(monkeypatch):
+    fake = MacPaste()
+    monkeypatch.setattr(inject, "run", fake)
+
+    def boom(_keys, _code):
+        raise OSError("not trusted")
+
+    with pytest.raises(InjectError) as e:
+        await MacInjector(cfg(), poster=boom).insert("keep me")
+    assert e.value.copied is True and e.value.kind == "paste"
+    assert fake.clipboard == "keep me"
 
 
 def test_ydotool_socket_discovery(monkeypatch, tmp_path):

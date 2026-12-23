@@ -32,12 +32,12 @@ class ModelSpec:
 
 
 # SHA256 values pinned from the sherpa-onnx `asr-models` release on 2026-09-26.
-# Parakeet v3 re-pinned on 2026-11-09: upstream re-uploaded the archive on 2026-11-07.
+# Parakeet v3 re-pinned on 2026-12-18: upstream re-uploaded the archive (488251891 bytes).
 MODELS: dict[str, ModelSpec] = {
     "parakeet-tdt-0.6b-v3-int8": ModelSpec(
         "parakeet-tdt-0.6b-v3-int8",
         "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-        "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+        "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
         "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
         {"encoder": "encoder.int8.onnx", "decoder": "decoder.int8.onnx", "joiner": "joiner.int8.onnx", "tokens": "tokens.txt"},
     ),

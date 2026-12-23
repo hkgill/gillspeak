@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,7 +26,7 @@ from .config import Config, Dictionary
 from .history import History, Record
 from .inject import InjectError, make_injector
 from .levels import LevelServer
-from .media import MediaPauser
+from .media import make_pauser
 from .notify import Notifier
 from .postprocess import PostProcessError, run_command
 from .rules import RulesEngine
@@ -81,7 +82,7 @@ class Daemon:
         self.history = history
         self.notifier = notifier or Notifier(cfg.notify.enabled, cfg.sounds.enabled)
         self.levels: LevelServer | None = None
-        self.media = media or MediaPauser(cfg.media.pause_while_recording)
+        self.media = media if media is not None else make_pauser(cfg.media.pause_while_recording)
         self._state_file: Path | None = None  # read by desktop indicators
         self._published_state: str | None = None
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
@@ -102,6 +103,9 @@ class Daemon:
         self._server: asyncio.base_events.Server | None = None
         self._worker: asyncio.Task[None] | None = None
         self._keyd: asyncio.Task[None] | None = None
+        self._mac: Any = None  # hold-to-talk session on macOS
+        self._mac_generation = 0
+        self.on_quit: Callable[[], None] | None = None  # set by amain: the Mac menu's Quit stops the daemon too
         self._tasks: set[asyncio.Task[Any]] = set()
 
     # -- lifecycle -------------------------------------------------------------
@@ -150,7 +154,7 @@ class Daemon:
         except Exception as e:
             log.exception("startup failed")
             self.load_error = str(e)
-            hint = "Run `gillspeak download-models`" if isinstance(e, FileNotFoundError) else "See `journalctl --user -u gillspeakd`"
+            hint = "Run `gillspeak download-models`" if isinstance(e, FileNotFoundError) else _log_hint()
             await self.notifier.error("gillspeak failed to start", f"{e}. {hint}")
         finally:
             self.ready.set()
@@ -204,6 +208,9 @@ class Daemon:
             await self._server.wait_closed()
         if self._worker:
             self._worker.cancel()
+        if self._mac is not None:
+            self._mac.stop()
+            self._mac = None
         if self._keyd:
             self._keyd.cancel()
         if self.recorder is not None:
@@ -255,7 +262,12 @@ class Daemon:
         cmd = req.get("cmd")
         if cmd == "status":
             msg = "loading models" if not self.ready.is_set() else (f"error: {self.load_error}" if self.load_error else "")
-            return self._resp(True, msg)
+            resp = self._resp(True, msg)
+            if sys.platform == "darwin":
+                from .machotkey import accessibility_trusted
+
+                resp["accessibility"] = accessibility_trusted()  # ours: `gillspeak doctor` runs with the terminal's
+            return resp
         if cmd == "toggle":
             return await self.toggle(req)
         if cmd == "cancel":
@@ -264,6 +276,11 @@ class Daemon:
             return await self.paste_last()
         if cmd == "reload":
             return await self.reload()
+        if cmd == "quit":
+            if self.on_quit is None:
+                return self._resp(False, "quit is not available")
+            asyncio.get_running_loop().call_soon(self.on_quit)  # after this reply is sent
+            return self._resp(True, "shutting down")
         return self._resp(False, f"unknown command {cmd!r}")
 
     async def toggle(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -350,7 +367,10 @@ class Daemon:
         self._set_chord(False)
 
     def sync_hotkey(self) -> None:
-        """Start, stop or re-point the gillspeak-keyd listener to match cfg.hotkey (startup and reload)."""
+        """Start, stop or re-point hold-to-talk to match cfg.hotkey (startup and reload)."""
+        if sys.platform == "darwin":
+            self._sync_mac_hotkey()
+            return
         want = self.cfg.hotkey.keyd_socket if self.cfg.hotkey.hold_to_talk else None
         if self._keyd is not None and (want is None or want != self._keyd_socket):
             self._keyd.cancel()
@@ -361,6 +381,36 @@ class Daemon:
         if want is not None and self._keyd is None:
             self._keyd_socket = want
             self._keyd = asyncio.create_task(self.keyd_listener(want))
+
+    def _sync_mac_hotkey(self) -> None:
+        from .machotkey import start_mac_hotkey
+
+        buttons = tuple(self.cfg.hotkey.mouse_buttons)
+        keys = tuple(self.cfg.hotkey.mac_keys)
+        changed = self._mac is not None and (
+            getattr(self._mac, "mouse_buttons", buttons) != buttons or getattr(self._mac, "keys", keys) != keys
+        )
+        if self._mac is not None and (not self.cfg.hotkey.hold_to_talk or changed):
+            self._mac_generation += 1  # events it already queued are not for the next listener
+            self._mac.stop()
+            self._mac = None
+            self._chord_released_by_disconnect()
+            if self.holding:
+                self._spawn(self.cancel())
+        if self.cfg.hotkey.hold_to_talk and self._mac is None:
+            generation = self._mac_generation
+            self._mac = start_mac_hotkey(lambda event: self._on_mac_event(event, generation), buttons, keys)
+
+    def _on_mac_event(self, event: str, generation: int) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        async def apply() -> None:
+            if generation == self._mac_generation:
+                await self.on_hold(event)
+
+        asyncio.run_coroutine_threadsafe(apply(), loop)
 
     async def on_hold(self, event: str) -> None:
         """down/up: chord physically held/released (pastes wait for up). start: begin recording
@@ -463,7 +513,7 @@ class Daemon:
                 await self.process(job)
             except Exception:
                 log.exception("processing failed")
-                await self.notifier.error("Dictation failed", "See `journalctl --user -u gillspeakd`")
+                await self.notifier.error("Dictation failed", _log_hint())
             finally:
                 self.inflight -= 1
                 self._publish_state()
@@ -605,7 +655,8 @@ class Daemon:
         except InjectError as e:
             log.warning("inject: %s", e)
             if e.copied:
-                await self.notifier.error("Copied — press Ctrl+V", f"Auto-paste failed ({e.kind} not running?). Run `gillspeak doctor`")
+                shortcut = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
+                await self.notifier.error(f"Copied — press {shortcut}", f"Auto-paste failed ({e.kind}). Run `gillspeak doctor`")
                 return "copied"
             await self.notifier.error("Could not paste or copy the text", f"{e}. Use `gillspeak history -n 1` to retrieve it")
             return "failed"
@@ -617,6 +668,12 @@ class Daemon:
         for f in d.glob("*.wav"):
             if f.stat().st_mtime < cutoff:
                 f.unlink(missing_ok=True)
+
+
+def _log_hint() -> str:
+    if sys.platform == "darwin":
+        return "See ~/Library/Logs/gillspeak/gillspeakd.log (menu → Show log)"
+    return "See `journalctl --user -u gillspeakd`"
 
 
 async def _socket_alive(sock: Path) -> bool:
@@ -642,6 +699,7 @@ async def amain() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    daemon.on_quit = stop.set
     await daemon.load()
     daemon.sync_hotkey()
     purge = asyncio.create_task(daemon.purge_loop())

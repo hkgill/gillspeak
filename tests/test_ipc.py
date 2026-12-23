@@ -385,6 +385,7 @@ async def test_socket_roundtrip_with_worker(make_daemon):
     try:
         assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600
         r = await asyncio.to_thread(cli.send, {"cmd": "status"})
+        r.pop("accessibility", None)  # only on macOS
         assert r == {"ok": True, "state": "idle", "msg": ""}
         r = await asyncio.to_thread(cli.send, {"cmd": "toggle", "mode": "default", "raw": False, "chord": None})
         assert r["state"] == "recording"
@@ -415,6 +416,16 @@ async def test_bad_json_does_not_kill_daemon(make_daemon):
         assert r["ok"]
     finally:
         await d.close()
+
+
+async def test_quit_answers_then_stops_the_daemon(make_daemon):
+    d = make_daemon()
+    assert (await d.handle({"cmd": "quit"}))["ok"] is False  # nothing to stop outside amain
+    stopped = asyncio.Event()
+    d.on_quit = stopped.set
+    r = await d.handle({"cmd": "quit"})
+    assert r["ok"] and not stopped.is_set()  # the reply goes out first
+    await asyncio.wait_for(stopped.wait(), 1)
 
 
 async def test_second_daemon_refuses(make_daemon):
@@ -559,9 +570,10 @@ def _write_config(**sections):
     paths.config_file().write_text(text)
 
 
-async def test_reload_can_turn_hold_to_talk_off_and_on(make_daemon, tmp_path):
+async def test_reload_can_turn_hold_to_talk_off_and_on(make_daemon, tmp_path, monkeypatch):
     """Regression (Codex review #6): the keyd listener was only set up at startup, so
     hold_to_talk = false + `gillspeak reload` reported success but holds kept recording."""
+    monkeypatch.setattr("gillspeak.daemon.sys.platform", "linux")
     d = make_daemon()
     d.cfg.hotkey.keyd_socket = str(tmp_path / "keyd.sock")
     d.sync_hotkey()
@@ -576,6 +588,57 @@ async def test_reload_can_turn_hold_to_talk_off_and_on(make_daemon, tmp_path):
     assert (await d.handle({"cmd": "reload"}))["ok"]
     assert d._keyd is not None and d._keyd_socket == str(tmp_path / "other.sock")
     d._keyd.cancel()
+
+
+async def test_darwin_reload_stops_the_mac_listener(make_daemon, monkeypatch):
+    monkeypatch.setattr("gillspeak.daemon.sys.platform", "darwin")
+    started = []
+
+    class FakeSession:
+        def stop(self):
+            started.append("stop")
+
+    def start(on_event, mouse_buttons=(), keys=()):
+        started.append("start")
+        return FakeSession()
+
+    monkeypatch.setattr("gillspeak.machotkey.start_mac_hotkey", start)
+    d = make_daemon()
+    d.sync_hotkey()
+    assert started == ["start"]
+    _write_config(**{"hold_to_talk = true": "hold_to_talk = false"})
+    assert (await d.handle({"cmd": "reload"}))["ok"]
+    assert started == ["start", "stop"]
+    assert d._mac is None
+
+
+async def test_events_queued_by_a_replaced_mac_listener_are_dropped(make_daemon, monkeypatch):
+    monkeypatch.setattr("gillspeak.daemon.sys.platform", "darwin")
+    callbacks, seen = [], []
+
+    class FakeSession:
+        keys = ("fn", "right_control+right_option")
+
+        def stop(self):
+            callbacks[0]("start")  # queued while the listener is being stopped
+
+    def start(on_event, mouse_buttons=(), keys=()):
+        callbacks.append(on_event)
+        return FakeSession()
+
+    async def on_hold(event):
+        seen.append(event)
+
+    monkeypatch.setattr("gillspeak.machotkey.start_mac_hotkey", start)
+    d = make_daemon()
+    d._loop = asyncio.get_running_loop()
+    monkeypatch.setattr(d, "on_hold", on_hold)
+    d.sync_hotkey()
+    d.cfg.hotkey.mac_keys = ["fn"]
+    d.sync_hotkey()
+    callbacks[1]("down")
+    await asyncio.sleep(0.05)
+    assert seen == ["down"]
 
 
 async def test_reload_applies_retention_immediately(make_daemon):

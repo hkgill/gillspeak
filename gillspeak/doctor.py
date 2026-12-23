@@ -62,7 +62,21 @@ def run_doctor(skip_llm: bool = False, skip_mic: bool = False) -> int:
     # Session + tools
     st = session_type()
     r.line(OK, "session", st)
-    if st == "wayland":
+    if st == "macos":
+        for tool in ("pbcopy", "pbpaste", "osascript", "afplay"):
+            r.line(OK if shutil.which(tool) else FAIL, f"{tool} installed", hint=f"{tool} comes with macOS")
+        if cfg.hotkey.hold_to_talk:
+            keys = " or ".join(k.replace("_", " ").replace("+", " + ") for k in cfg.hotkey.mac_keys) or "a mouse button"
+            if mac_accessibility():
+                r.line(OK, "Accessibility", f"hold {keys} to dictate")
+            else:
+                r.line(
+                    WARN, "Accessibility", "not allowed yet",
+                    "System Settings → Privacy & Security → Accessibility, and enable gillspeak (or the terminal that started gillspeakd)",
+                )
+            if any(k.strip() == "fn" for k in cfg.hotkey.mac_keys):
+                check_globe_key(r)
+    elif st == "wayland":
         for tool, pkg in (("wl-copy", "wl-clipboard"), ("wl-paste", "wl-clipboard"), ("ydotool", "ydotool")):
             r.line(OK if shutil.which(tool) else FAIL, f"{tool} installed", hint=f"sudo dnf install {pkg}")
         if shutil.which("wl-copy"):
@@ -91,12 +105,13 @@ def run_doctor(skip_llm: bool = False, skip_mic: bool = False) -> int:
         for tool in ("xclip", "xdotool"):
             r.line(OK if shutil.which(tool) else FAIL, f"{tool} installed", hint=f"sudo dnf install {tool}")
 
-    for tool, pkg in (("notify-send", "libnotify"), ("pw-play", "pipewire-utils")):
-        r.line(OK if shutil.which(tool) else WARN, f"{tool} installed", hint=f"sudo dnf install {pkg} (optional)")
+    if st != "macos":
+        for tool, pkg in (("notify-send", "libnotify"), ("pw-play", "pipewire-utils")):
+            r.line(OK if shutil.which(tool) else WARN, f"{tool} installed", hint=f"sudo dnf install {pkg} (optional)")
 
-    if cfg.hotkey.hold_to_talk:
-        check_keyd(r, cfg.hotkey.keyd_socket)
-    check_input_permissions(r)
+        if cfg.hotkey.hold_to_talk:
+            check_keyd(r, cfg.hotkey.keyd_socket)
+        check_input_permissions(r)
 
     # Daemon
     from .cli import send
@@ -105,7 +120,8 @@ def run_doctor(skip_llm: bool = False, skip_mic: bool = False) -> int:
         resp = send({"cmd": "status"}, timeout=1.0)
         r.line(OK, "gillspeakd running", f"{resp.get('state')} {resp.get('msg') or ''}".strip())
     except OSError:
-        r.line(WARN, "gillspeakd running", "not running", "systemctl --user enable --now gillspeakd")
+        hint = "`gillspeak mac`" if st == "macos" else "systemctl --user enable --now gillspeakd"
+        r.line(WARN, "gillspeakd running", "not running", hint)
 
     # Mic
     if not skip_mic:
@@ -192,6 +208,42 @@ def _check_gemini(r: Report, cfg: object) -> None:
 
     r.check("test generateContent", lambda: asyncio.run(one()),
             "check llm.extra_generation_config (thinking settings) against the Gemini docs for this model")
+
+
+def mac_accessibility() -> bool:
+    """gillspeakd's permission, when it runs. This process has the terminal's, which can differ."""
+    from .cli import send
+    from .machotkey import accessibility_trusted
+
+    try:
+        answer = send({"cmd": "status"}, timeout=1.0).get("accessibility")
+    except (OSError, ValueError):
+        answer = None
+    return answer if isinstance(answer, bool) else accessibility_trusted()
+
+
+GLOBE_ACTIONS = {0: "Do Nothing", 1: "Change Input Source", 2: "Show Emoji & Symbols", 3: "Start Dictation"}
+
+
+def globe_key_action() -> int | None:
+    """What a press of the 🌐 / Fn key does on its own (System Settings → Keyboard). None: never set."""
+    try:
+        p = _run(["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"])
+        return int(p.stdout.strip()) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def check_globe_key(r: Report, action: int | None = None) -> None:
+    action = globe_key_action() if action is None else action
+    if action == 0:
+        r.line(OK, "🌐 key", "does nothing on its own, so holding Fn only dictates")
+        return
+    what = GLOBE_ACTIONS.get(action, "the system default") if action is not None else "the system default"
+    r.line(
+        WARN, "🌐 key", f"a press also does: {what}",
+        "System Settings → Keyboard → Press 🌐 key to: Do Nothing (or remove \"fn\" from hotkey.mac_keys)",
+    )
 
 
 def _sha256(path: Path) -> str:
