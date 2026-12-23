@@ -43,7 +43,7 @@ data class Snapshot(val sessions: List<Session>, val running: Int, val waiting: 
         fun parse(json: String): Snapshot {
             val root = try {
                 JSONObject(json)
-            } catch (e: RuntimeException) { // org.json's JSONException
+            } catch (e: Exception) { // org.json's JSONException (checked Exception on Android, RuntimeException on JVM)
                 throw IllegalArgumentException("not JSON", e)
             }
             val version = root.optInt("v", -1)

@@ -69,7 +69,7 @@ if [[ $SHORTCUTS == 1 ]] && command -v gsettings >/dev/null; then
   if gsettings list-recursively 2>/dev/null | grep -iE "<(Primary|Control)>space" | grep -v gillspeak; then
     echo "WARNING: the bindings above already use Ctrl+Space; change them or edit the gillspeak shortcuts." >&2
   fi
-  if gsettings get org.freedesktop.ibus.general.hotkey triggers 2>/dev/null | grep -qi "<control>space"; then
+  if grep -qi "<control>space" <<< "$(gsettings get org.freedesktop.ibus.general.hotkey triggers 2>/dev/null || true)"; then
     echo "WARNING: IBus uses Ctrl+Space to switch input methods." >&2
     echo "         Fix: gsettings set org.freedesktop.ibus.general.hotkey triggers \"['<Super>space']\"" >&2
   fi
