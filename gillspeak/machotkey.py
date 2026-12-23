@@ -1,6 +1,6 @@
-"""Hold Right Control + Right Option to dictate. The same events gillspeak-keyd emits on Linux.
+"""Hold Fn (🌐), or Right Control + Right Option, to dictate. The same events gillspeak-keyd emits on Linux.
 
-The listener does not swallow keyboard keys. A configured mouse button is swallowed, so that
+Which keys is hotkey.mac_keys. The listener does not swallow keyboard keys. A configured mouse button is swallowed, so that
 click does not also do what the button usually does. It needs Accessibility permission,
 because that is what macOS requires to watch input and to post the paste shortcut.
 """
@@ -21,6 +21,20 @@ log = logging.getLogger("gillspeakd")
 
 RIGHT_CONTROL = 0x3E
 RIGHT_OPTION = 0x3D
+FN = 0x3F
+GLOBE = 0xB3  # some keyboards report the 🌐 key with this code; it is the same key as Fn
+# Names for hotkey.mac_keys. Keep in step with config.MAC_KEY_NAMES.
+KEY_NAMES = {
+    "fn": FN,
+    "right_control": RIGHT_CONTROL,
+    "left_control": 0x3B,
+    "right_option": RIGHT_OPTION,
+    "left_option": 0x3A,
+    "right_command": 0x36,
+    "left_command": 0x37,
+    "right_shift": 0x3C,
+    "left_shift": 0x38,
+}
 KEY_DOWN = 10
 KEY_UP = 11
 FLAGS_CHANGED = 12
@@ -41,6 +55,15 @@ MODIFIER_MASK = {
     0x3C: 0x00000004,  # right shift
     0x3F: 0x00800000,  # fn
 }
+
+
+def parse_keys(spec: str) -> tuple[int, ...]:
+    """"fn" or "right_control+right_option" → key codes."""
+    return tuple(KEY_NAMES[name.strip()] for name in spec.split("+"))
+
+
+def keycode(raw: int) -> int:
+    return FN if raw == GLOBE else raw
 
 
 def event_value(kind: int, keycode: int, flags: int) -> int | None:
@@ -100,6 +123,21 @@ def button_index(kind: int, reported: int | None = None) -> int | None:
     return None
 
 
+KEY_MASK = (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED)
+
+
+def mouse_mask(buttons: tuple[int, ...]) -> int:
+    """Only the mouse event types the configured buttons can produce, so other clicks never reach us."""
+    mask = 0
+    if 0 in buttons:
+        mask |= (1 << LEFT_DOWN) | (1 << LEFT_UP)
+    if 1 in buttons:
+        mask |= (1 << RIGHT_DOWN) | (1 << RIGHT_UP)
+    if any(b >= 2 for b in buttons):
+        mask |= (1 << OTHER_DOWN) | (1 << OTHER_UP)
+    return mask
+
+
 def accessibility_trusted() -> bool:
     if sys.platform != "darwin":
         return False
@@ -114,15 +152,22 @@ def accessibility_trusted() -> bool:
 class HotkeySession:
     """Runs the event tap on a background thread and calls on_event with hold events."""
 
-    def __init__(self, on_event: Callable[[str], None], mouse_buttons: tuple[int, ...] = (3, 4), hold_s: float = 0.3):
+    def __init__(
+        self,
+        on_event: Callable[[str], None],
+        mouse_buttons: tuple[int, ...] = (3, 4),
+        keys: tuple[str, ...] = ("fn", "right_control+right_option"),
+        hold_s: float = 0.3,
+    ):
         self.on_event = on_event
         self.mouse_buttons = tuple(mouse_buttons)
-        self._detector = HoldDetector(keys=(RIGHT_CONTROL, RIGHT_OPTION), hold_s=hold_s)
+        self.keys = tuple(keys)
+        self._detectors = [HoldDetector(keys=parse_keys(k), hold_s=hold_s) for k in self.keys]
         self._mouse = MouseTrigger(self.mouse_buttons)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._callback: Any = None
-        self._tap: ctypes.c_void_p | None = None
+        self._taps: list[tuple[int, int]] = []  # (mach port, run loop source)
         self._runloop: ctypes.c_void_p | None = None
         self._cg: Any = None
         self._cf: Any = None
@@ -158,6 +203,10 @@ class HotkeySession:
         cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         cg.CGEventGetFlags.restype = ctypes.c_uint64
         cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
+        cg.CGEventSourceKeyState.restype = ctypes.c_bool
+        cg.CGEventSourceKeyState.argtypes = [ctypes.c_int32, ctypes.c_uint16]
+        cg.CGEventSourceButtonState.restype = ctypes.c_bool
+        cg.CGEventSourceButtonState.argtypes = [ctypes.c_int32, ctypes.c_uint32]
         cf.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
         cf.CFMachPortCreateRunLoopSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
         cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
@@ -165,6 +214,9 @@ class HotkeySession:
         cf.CFRunLoopRunInMode.restype = ctypes.c_int32
         cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
         cf.CFRunLoopStop.argtypes = [ctypes.c_void_p]
+        cf.CFRunLoopRemoveSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFMachPortInvalidate.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
         self._callback_type = callback_type
         self._cg, self._cf = cg, cf
         self._mode = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
@@ -173,59 +225,130 @@ class HotkeySession:
     def _run(self) -> None:
         if not self._frameworks():
             return
+        warned = False
         while not self._stop.is_set():
-            if not self._install_tap():
-                log.warning(
-                    "hold-to-talk needs Accessibility permission: System Settings → Privacy & Security → Accessibility, "
-                    "then enable the app running gillspeakd. Hold Right Control and Right Option."
-                )
+            if not self._install_taps():
+                if not warned:  # once, not every 5 s: the log is a file that nothing trims
+                    log.warning(
+                        "hold-to-talk needs Accessibility permission: System Settings → Privacy & Security → Accessibility, "
+                        "then enable gillspeak."
+                    )
+                    warned = True
                 if self._stop.wait(5):
                     return
                 continue
-            extra = f", mouse buttons {', '.join(str(b) for b in self.mouse_buttons)}" if self.mouse_buttons else ""
-            log.info("hold-to-talk on (Right Control + Right Option%s)", extra)
-            self._pump()
-            self._tap = None
-            if self._stop.is_set():
-                return
-            log.info("hold-to-talk tap ended; retrying")
+            warned = False
+            what = [k.replace("_", " ") for k in self.keys]
+            if self.mouse_buttons:
+                what.append(f"mouse buttons {', '.join(str(b) for b in self.mouse_buttons)}")
+            log.info("hold-to-talk on: %s", "; ".join(what) or "nothing configured")
+            try:
+                self._pump()
+            finally:
+                self._remove_taps()
+                if not self._stop.is_set():  # permission withdrawn; on stop() the daemon cancels the hold itself
+                    self._release_missed(everything=True)
 
-    def _install_tap(self) -> bool:
-        if not accessibility_trusted():
-            return False
-        mask = (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED)
-        if self.mouse_buttons:
-            mask |= (1 << LEFT_DOWN) | (1 << LEFT_UP) | (1 << RIGHT_DOWN) | (1 << RIGHT_UP) | (1 << OTHER_DOWN) | (1 << OTHER_UP)
-        # A swallowing tap (options 0) is only used when a mouse button is the trigger, so a key is never eaten.
-        options = 0 if self.mouse_buttons else 1
-        self._callback = self._callback_type(self._on_tap)
-        tap = self._cg.CGEventTapCreate(1, 0, options, ctypes.c_uint64(mask), self._callback, None)
+    def _add_tap(self, mask: int, listen_only: bool) -> bool:
+        # kCGSessionEventTap, kCGHeadInsertEventTap; options 1 = listen only, 0 = may drop events.
+        tap = self._cg.CGEventTapCreate(1, 0, 1 if listen_only else 0, ctypes.c_uint64(mask), self._callback, None)
         if not tap:
             return False
         source = self._cf.CFMachPortCreateRunLoopSource(None, tap, 0)
         if not source:
+            self._cf.CFMachPortInvalidate(tap)
+            self._cf.CFRelease(tap)
             return False
-        loop = self._cf.CFRunLoopGetCurrent()
-        self._cf.CFRunLoopAddSource(loop, source, self._mode)
+        self._cf.CFRunLoopAddSource(self._runloop, source, self._mode)
         self._cg.CGEventTapEnable(tap, True)
-        self._tap = tap
-        self._runloop = loop
+        self._taps.append((tap, source))
         return True
 
+    def _install_taps(self) -> bool:
+        if not accessibility_trusted():
+            return False
+        self._callback = self._callback_type(self._on_tap)
+        self._runloop = self._cf.CFRunLoopGetCurrent()
+        # Keys are never eaten. With Input Monitoring allowed they are only watched, so typing never
+        # waits on Python; with only Accessibility, the tap passes every key straight on. Mouse events
+        # reach us only for the configured buttons, so ordinary clicks never go through Python.
+        ok = self._add_tap(KEY_MASK, listen_only=self._may_listen())
+        mouse = mouse_mask(self.mouse_buttons)
+        if ok and mouse:
+            ok = self._add_tap(mouse, listen_only=False)
+        if not ok:
+            self._remove_taps()
+        return ok
+
+    def _may_listen(self) -> bool:
+        try:
+            fn = self._cg.CGPreflightListenEventAccess
+        except AttributeError:
+            return False
+        fn.restype = ctypes.c_bool
+        return bool(fn())
+
+    def _remove_taps(self) -> None:
+        """Disable and free every tap. A tap left enabled with nobody serving it stalls input."""
+        taps, self._taps = self._taps, []
+        for tap, source in taps:
+            self._cg.CGEventTapEnable(tap, False)
+            if self._runloop:
+                self._cf.CFRunLoopRemoveSource(self._runloop, source, self._mode)
+            self._cf.CFMachPortInvalidate(tap)
+            self._cf.CFRelease(source)
+            self._cf.CFRelease(tap)
+
+    def _key_held(self, code: int) -> bool:
+        return bool(self._cg.CGEventSourceKeyState(1, code))  # 1 = kCGEventSourceStateHIDSystemState: the real keyboard
+
+    def _button_held(self, button: int) -> bool:
+        return bool(self._cg.CGEventSourceButtonState(1, button))
+
+    def _forget_stale_keys(self, det: HoldDetector) -> None:
+        """Drop other keys whose release we never saw: macOS hides typing in password fields from every tap,
+        and one key stuck "down" would stop the hold from ever arming again."""
+        for code in det.down - det.keys:
+            if not self._key_held(code):
+                det.down.discard(code)
+
+    def _release_missed(self, everything: bool = False) -> None:
+        """Events were lost: release what is no longer held, so a dictation can't record on with nobody holding it."""
+        now = time.monotonic()
+        for det in self._detectors:
+            for code in list(det.down):
+                if everything or not self._key_held(code):
+                    for name in det.key(code, 0, now):
+                        self.on_event(name)
+        for button in list(self._mouse.held):
+            if everything or not self._button_held(button):
+                for name in self._mouse.event(OTHER_UP, button):
+                    self.on_event(name)
+
     def _pump(self) -> None:
+        checked = time.monotonic()
         while not self._stop.is_set():
             delay = 5.0
-            deadline = self._detector.deadline()
-            if deadline is not None:
-                delay = max(0.01, deadline - time.monotonic())
-            self._cf.CFRunLoopRunInMode(self._mode, delay, False)
-            for name in self._detector.tick(time.monotonic()):
-                self.on_event(name)
+            deadlines = [d for d in (det.deadline() for det in self._detectors) if d is not None]
+            if deadlines:
+                delay = max(0.01, min(deadlines) - time.monotonic())
+            # True: return after each event. A key press sets a deadline, and it has to shorten this wait.
+            self._cf.CFRunLoopRunInMode(self._mode, delay, True)
+            now = time.monotonic()
+            if now - checked >= 5:
+                checked = now
+                if not accessibility_trusted():  # switched off meanwhile: a tap left behind can stall the mouse
+                    return
+            for det in self._detectors:
+                for name in det.tick(now):
+                    self.on_event(name)
 
     def _on_tap(self, _proxy: int, kind: int, event: int, _refcon: int) -> int | None:
         try:
-            if kind in TAP_DISABLED and self._tap is not None and self._cg is not None:
-                self._cg.CGEventTapEnable(self._tap, True)
+            if kind in TAP_DISABLED:
+                for tap, _source in self._taps:  # the system turned a tap off (timeout); turn it back on
+                    self._cg.CGEventTapEnable(tap, True)
+                self._release_missed()
                 return event
             button = button_index(kind, int(self._cg.CGEventGetIntegerValueField(event, MOUSE_BUTTON)) if kind in (OTHER_DOWN, OTHER_UP) else None)
             if button is not None:
@@ -234,18 +357,24 @@ class HotkeySession:
                 if self._mouse.swallows(kind, button):
                     return None
                 return event
-            value = event_value(kind, int(self._cg.CGEventGetIntegerValueField(event, 9)), int(self._cg.CGEventGetFlags(event)))
+            code = keycode(int(self._cg.CGEventGetIntegerValueField(event, 9)))  # kCGKeyboardEventKeycode
+            value = event_value(kind, code, int(self._cg.CGEventGetFlags(event)))
             if value is None:
                 return event
             now = time.monotonic()
-            for name in self._detector.key(int(self._cg.CGEventGetIntegerValueField(event, 9)), value, now):
-                self.on_event(name)
+            for det in self._detectors:
+                if value and code in det.keys:
+                    self._forget_stale_keys(det)
+                for name in det.key(code, value, now):
+                    self.on_event(name)
         except Exception:
             log.exception("hold-to-talk")
         return event
 
 
-def start_mac_hotkey(on_event: Callable[[str], None], mouse_buttons: tuple[int, ...] = (3, 4)) -> HotkeySession:
-    session = HotkeySession(on_event, mouse_buttons)
+def start_mac_hotkey(
+    on_event: Callable[[str], None], mouse_buttons: tuple[int, ...] = (3, 4), keys: tuple[str, ...] = ("fn", "right_control+right_option")
+) -> HotkeySession:
+    session = HotkeySession(on_event, mouse_buttons, keys)
     session.start()
     return session

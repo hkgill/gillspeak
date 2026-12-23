@@ -157,3 +157,19 @@ def test_run_doctor_bad_config(monkeypatch, capsys):
     paths.config_file().write_text("[llm]\nprovider = 'carrier-pigeon'\n")
     assert doctor.run_doctor(skip_llm=True, skip_mic=True) == 1
     assert "❌ config" in capsys.readouterr().out
+
+
+def test_globe_key_that_does_something_is_a_warning(capsys):
+    r = doctor.Report()
+    doctor.check_globe_key(r, action=2)
+    out = capsys.readouterr().out
+    assert "Show Emoji" in out and "Do Nothing" in out
+    doctor.check_globe_key(r, action=0)
+    assert "does nothing on its own" in capsys.readouterr().out
+    assert r.failures == 0
+
+
+def test_globe_key_never_set_is_a_warning(monkeypatch, capsys):
+    monkeypatch.setattr(doctor, "globe_key_action", lambda: None)
+    doctor.check_globe_key(doctor.Report())
+    assert "system default" in capsys.readouterr().out

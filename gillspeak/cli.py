@@ -204,7 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--no-mic", action="store_true", help="skip the 1 s microphone capture")
     doc.set_defaults(func=cmd_doctor)
 
-    sub.add_parser("mac", help="menu bar app: hold Right Control + Right Option, then the text is pasted").set_defaults(func=cmd_mac)
+    sub.add_parser("mac", help="build and open gillspeak.app (menu bar): hold Fn, speak, let go, and the text is pasted").set_defaults(func=cmd_mac)
 
     b = sub.add_parser("bench", help="benchmark ASR engines on WAV files")
     b.add_argument("files", nargs="+")

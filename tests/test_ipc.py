@@ -417,6 +417,16 @@ async def test_bad_json_does_not_kill_daemon(make_daemon):
         await d.close()
 
 
+async def test_quit_answers_then_stops_the_daemon(make_daemon):
+    d = make_daemon()
+    assert (await d.handle({"cmd": "quit"}))["ok"] is False  # nothing to stop outside amain
+    stopped = asyncio.Event()
+    d.on_quit = stopped.set
+    r = await d.handle({"cmd": "quit"})
+    assert r["ok"] and not stopped.is_set()  # the reply goes out first
+    await asyncio.wait_for(stopped.wait(), 1)
+
+
 async def test_second_daemon_refuses(make_daemon):
     d = make_daemon()
     sock = paths.socket_path()
@@ -587,7 +597,7 @@ async def test_darwin_reload_stops_the_mac_listener(make_daemon, monkeypatch):
         def stop(self):
             started.append("stop")
 
-    def start(on_event, mouse_buttons=()):
+    def start(on_event, mouse_buttons=(), keys=()):
         started.append("start")
         return FakeSession()
 

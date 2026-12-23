@@ -1,13 +1,27 @@
+import ApplicationServices
 import Cocoa
 import Darwin
+import ServiceManagement
 
-/// Menu bar app: a pill while gillspeak is listening, and commands for the daemon.
-let socketPath = ProcessInfo.processInfo.environment["GILLSPEAK_SOCKET"]
+/// gillspeak.app: the menu bar, the pill while listening, and the parent of gillspeakd, so macOS
+/// asks for the microphone and Accessibility in gillspeak's name. Run with clip-save, clip-restore
+/// or clip-set, it is the clipboard helper gillspeakd uses instead.
+let env = ProcessInfo.processInfo.environment
+/// Written by `gillspeak mac` into the bundle: which Python runs gillspeakd, and where it logs.
+let launchInfo: [String: String] = {
+    guard let url = Bundle.main.url(forResource: "launch", withExtension: "json"),
+          let data = try? Data(contentsOf: url),
+          let info = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
+    return info
+}()
+let socketPath = env["GILLSPEAK_SOCKET"] ?? launchInfo["socket"]
     ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/gillspeak/gillspeak.sock")
 let runtimeDir = (socketPath as NSString).deletingLastPathComponent
 let statePath = (runtimeDir as NSString).appendingPathComponent("gillspeak-state")
 let levelsPath = (runtimeDir as NSString).appendingPathComponent("gillspeak-levels.sock")
-let pythonBin = ProcessInfo.processInfo.environment["GILLSPEAK_PYTHON"] ?? "/usr/bin/python3"
+let pythonBin = env["GILLSPEAK_PYTHON"] ?? launchInfo["python"] ?? "/usr/bin/python3"
+let logPath = launchInfo["log"]
+    ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/gillspeak/gillspeakd.log")
 
 let lime = NSColor(calibratedRed: 0.78, green: 0.94, blue: 0.30, alpha: 1)
 let night = NSColor(calibratedRed: 0.07, green: 0.08, blue: 0.06, alpha: 0.94)
@@ -183,9 +197,23 @@ final class App: NSObject, NSApplicationDelegate {
     let levels = Levels()
     var timer: Timer?
     var shown = false
+    let daemon = Daemon()
+    let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+    let downloadItem = NSMenuItem(title: "Download speech model…", action: #selector(downloadModels), keyEquivalent: "")
+    var termSource: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // Ask once, in gillspeak's name, so it appears in the Accessibility list ready to switch on.
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        daemon.start()
+        // `gillspeak mac` sends SIGTERM to replace a running copy: quit properly, taking gillspeakd along.
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler { NSApp.terminate(nil) }
+        term.resume()
+        termSource = term
         status.button?.title = "g"
         status.button?.font = NSFont.systemFont(ofSize: 14, weight: .bold)
         let menu = NSMenu()
@@ -193,8 +221,15 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(item("Cancel", action: #selector(cancel)))
         menu.addItem(item("Paste last", action: #selector(pasteLast)))
         menu.addItem(.separator())
-        menu.addItem(item("Download speech model…", action: #selector(downloadModels)))
+        downloadItem.target = self
+        menu.addItem(downloadItem)
         menu.addItem(item("Allow keyboard and paste…", action: #selector(openAccessibility)))
+        menu.addItem(item("Show log", action: #selector(showLog)))
+        if Bundle.main.bundleIdentifier != nil {
+            loginItem.target = self
+            loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+            menu.addItem(loginItem)
+        }
         menu.addItem(.separator())
         menu.addItem(item("Quit gillspeak", action: #selector(quit)))
         status.menu = menu
@@ -211,9 +246,16 @@ final class App: NSObject, NSApplicationDelegate {
         panel.contentView = pill
 
         levels.start()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
+        setTimer(active: false)
+    }
+
+    /// 30 frames a second while the pill is up; otherwise only look for a new dictation, to spare the battery.
+    func setTimer(active: Bool) {
+        timer?.invalidate()
+        let next = Timer(timeInterval: active ? 1.0 / 30.0 : 0.1, repeats: true) { [weak self] _ in self?.tick() }
+        next.tolerance = active ? 0 : 0.03
+        RunLoop.main.add(next, forMode: .common)  // .common: keep drawing while a menu is open
+        timer = next
     }
 
     func item(_ title: String, action: Selector) -> NSMenuItem {
@@ -244,9 +286,11 @@ final class App: NSObject, NSApplicationDelegate {
             place()
             panel.orderFrontRegardless()
             shown = true
+            setTimer(active: true)
         } else if !active && shown {
             panel.orderOut(nil)
             shown = false
+            setTimer(active: false)
         } else if active {
             pill.needsDisplay = true
         }
@@ -265,28 +309,198 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func pasteLast() { _ = request(["cmd": "paste_last"]) }
 
     @objc func downloadModels() {
+        let log = openLog()
         let task = Process()
         task.executableURL = URL(fileURLWithPath: pythonBin)
-        task.arguments = ["-m", "gillspeak", "download-models"]
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        try? task.run()
+        task.arguments = ["-P", "-m", "gillspeak.cli", "download-models"]
+        task.environment = childEnvironment()
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = log ?? FileHandle.nullDevice
+        task.standardError = log ?? FileHandle.nullDevice
+        task.terminationHandler = { [weak self] done in
+            DispatchQueue.main.async { self?.downloaded(ok: done.terminationStatus == 0) }
+        }
+        downloadItem.title = "Downloading speech model…"
+        downloadItem.action = nil  // greyed out, so it can't be started twice
+        do { try task.run() } catch { downloaded(ok: false) }
+    }
+
+    func downloaded(ok: Bool) {
+        downloadItem.title = "Download speech model…"
+        downloadItem.action = #selector(downloadModels)
+        // gillspeakd loads the model only when it starts.
+        if ok { daemon.restartIfNotLoaded() }
+        let alert = NSAlert()
+        alert.messageText = ok ? "The speech model is ready" : "The speech model could not be downloaded"
+        alert.informativeText = ok ? "Hold the dictation key and speak." : "Check the internet connection and try again. Menu → Show log has the details."
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     @objc func openAccessibility() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
-    @objc func quit() {
-        levels.stop()
-        NSApp.terminate(nil)
+    @objc func showLog() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: logPath))
     }
+
+    @objc func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            NSLog("gillspeak: open at login: \(error)")
+        }
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    @objc func quit() { NSApp.terminate(nil) }
+
+    /// Every way out comes here: the menu, logging out, and SIGTERM.
+    func applicationWillTerminate(_ notification: Notification) {
+        levels.stop()
+        daemon.stop()  // gillspeakd goes too, so the side buttons and the microphone are released
+    }
+}
+
+/// What gillspeakd and the model download need: the folders `gillspeak mac` was run with, and this app's own path.
+func childEnvironment() -> [String: String] {
+    var childEnv = env
+    childEnv["GILLSPEAK_SOCKET"] = socketPath
+    childEnv["PYTHONUNBUFFERED"] = "1"  // so the log is complete while they run
+    for (key, value) in launchInfo where key.hasPrefix("env.") { childEnv[String(key.dropFirst(4))] = value }
+    if let me = Bundle.main.executablePath { childEnv["GILLSPEAK_HELPER"] = me }
+    return childEnv
+}
+
+func openLog() -> FileHandle? {
+    let dir = (logPath as NSString).deletingLastPathComponent
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let fd = open(logPath, O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0o600)
+    return fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+}
+
+/// Runs gillspeakd as a child of the app, unless one is already running, and restarts it if it dies.
+final class Daemon {
+    private var process: Process?
+    private var stopping = false
+    private var restarts: [Date] = []
+
+    func start() {
+        let fd = connectUnix(socketPath)
+        if fd >= 0 {
+            close(fd)  // already running (started from a terminal?): use it as it is
+            return
+        }
+        spawn()
+    }
+
+    private func spawn() {
+        let log = openLog()
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: pythonBin)
+        task.arguments = ["-P", "-m", "gillspeak.daemon"]  // -P: never load code from the current folder
+        task.environment = childEnvironment()
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = log ?? FileHandle.nullDevice
+        task.standardError = log ?? FileHandle.nullDevice
+        task.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async { self?.exited() }
+        }
+        do {
+            try task.run()
+            process = task
+        } catch {
+            NSLog("gillspeak: cannot start gillspeakd with \(pythonBin): \(error)")
+        }
+    }
+
+    private func exited() {
+        process = nil
+        if stopping { return }
+        let now = Date()
+        restarts = restarts.filter { now.timeIntervalSince($0) < 60 } + [now]
+        if restarts.count > 3 {
+            NSLog("gillspeak: gillspeakd keeps stopping; see \(logPath)")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.start() }
+    }
+
+    /// exited() starts it again two seconds after it quits.
+    func restartIfNotLoaded() {
+        guard process != nil, let msg = request(["cmd": "status"])?["msg"] as? String, msg.hasPrefix("error") else { return }
+        _ = request(["cmd": "quit"])
+    }
+
+    func stop() {
+        stopping = true
+        _ = request(["cmd": "quit"])
+        guard let task = process else { return }
+        let deadline = Date().addingTimeInterval(2)
+        while task.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if task.isRunning { task.terminate() }
+    }
+}
+
+// MARK: - Clipboard helper (gillspeakd runs this binary with one of these commands)
+
+let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+/// GILLSPEAK_PASTEBOARD names a private pasteboard, so tests never touch the real clipboard.
+let board = env["GILLSPEAK_PASTEBOARD"].map { NSPasteboard(name: NSPasteboard.Name($0)) } ?? NSPasteboard.general
+
+/// Every item and every type on the clipboard, as a binary property list on stdout. Exit 3: empty.
+func clipSave() -> Int32 {
+    let items = board.pasteboardItems ?? []
+    var saved: [[String: Data]] = []
+    for item in items {
+        var types: [String: Data] = [:]
+        for type in item.types {
+            if let data = item.data(forType: type) { types[type.rawValue] = data }
+        }
+        if !types.isEmpty { saved.append(types) }
+    }
+    if saved.isEmpty { return 3 }
+    guard let out = try? PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0) else { return 1 }
+    FileHandle.standardOutput.write(out)
+    return 0
+}
+
+/// Puts back what clip-save printed. Marked transient, so clipboard managers don't record it twice.
+func clipRestore() -> Int32 {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard let saved = try? PropertyListSerialization.propertyList(from: input, format: nil) as? [[String: Data]] else { return 1 }
+    let items: [NSPasteboardItem] = saved.map { types in
+        let item = NSPasteboardItem()
+        for (type, data) in types { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
+        item.setData(Data(), forType: transientType)
+        return item
+    }
+    board.clearContents()
+    return board.writeObjects(items) ? 0 : 1
+}
+
+/// Puts UTF-8 text from stdin on the clipboard. --transient: about to be replaced, don't record it.
+func clipSet(transient: Bool) -> Int32 {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard let text = String(data: input, encoding: .utf8) else { return 1 }
+    let item = NSPasteboardItem()
+    item.setString(text, forType: .string)
+    if transient { item.setData(Data(), forType: transientType) }
+    board.clearContents()
+    return board.writeObjects([item]) ? 0 : 1
 }
 
 func request(_ body: [String: Any]) -> [String: Any]? {
     let fd = connectUnix(socketPath)
     if fd < 0 { return nil }
     defer { close(fd) }
+    var limit = timeval(tv_sec: 3, tv_usec: 0)  // a stuck gillspeakd must not freeze the menu, or quitting
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
     guard var payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
     payload.append(0x0A)
     let wrote = payload.withUnsafeBytes { raw -> Int in
@@ -337,7 +551,7 @@ var lockFD: Int32 = -1
 func singleInstance() -> Bool {
     let path = (runtimeDir as NSString).appendingPathComponent("menu.lock")
     try? FileManager.default.createDirectory(atPath: runtimeDir, withIntermediateDirectories: true)
-    let fd = open(path, O_CREAT | O_RDWR, 0o600)
+    let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     if fd < 0 { return true }
     if flock(fd, LOCK_EX | LOCK_NB) != 0 {
         close(fd)
@@ -345,6 +559,18 @@ func singleInstance() -> Bool {
     }
     lockFD = fd
     return true
+}
+
+let args = CommandLine.arguments
+if args.count > 1 {
+    switch args[1] {
+    case "clip-save": exit(clipSave())
+    case "clip-restore": exit(clipRestore())
+    case "clip-set": exit(clipSet(transient: args.contains("--transient")))
+    default:
+        FileHandle.standardError.write("usage: gillspeak [clip-save | clip-restore | clip-set [--transient]]\n".data(using: .utf8)!)
+        exit(2)
+    }
 }
 
 let app = NSApplication.shared

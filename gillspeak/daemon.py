@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -103,6 +104,7 @@ class Daemon:
         self._worker: asyncio.Task[None] | None = None
         self._keyd: asyncio.Task[None] | None = None
         self._mac: Any = None  # hold-to-talk session on macOS
+        self.on_quit: Callable[[], None] | None = None  # set by amain: the Mac menu's Quit stops the daemon too
         self._tasks: set[asyncio.Task[Any]] = set()
 
     # -- lifecycle -------------------------------------------------------------
@@ -151,12 +153,7 @@ class Daemon:
         except Exception as e:
             log.exception("startup failed")
             self.load_error = str(e)
-            if isinstance(e, FileNotFoundError):
-                hint = "Run `gillspeak download-models`"
-            elif sys.platform == "darwin":
-                hint = "See the log from `gillspeak mac`"
-            else:
-                hint = "See `journalctl --user -u gillspeakd`"
+            hint = "Run `gillspeak download-models`" if isinstance(e, FileNotFoundError) else _log_hint()
             await self.notifier.error("gillspeak failed to start", f"{e}. {hint}")
         finally:
             self.ready.set()
@@ -273,6 +270,11 @@ class Daemon:
             return await self.paste_last()
         if cmd == "reload":
             return await self.reload()
+        if cmd == "quit":
+            if self.on_quit is None:
+                return self._resp(False, "quit is not available")
+            asyncio.get_running_loop().call_soon(self.on_quit)  # after this reply is sent
+            return self._resp(True, "shutting down")
         return self._resp(False, f"unknown command {cmd!r}")
 
     async def toggle(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -378,7 +380,10 @@ class Daemon:
         from .machotkey import start_mac_hotkey
 
         buttons = tuple(self.cfg.hotkey.mouse_buttons)
-        changed = self._mac is not None and getattr(self._mac, "mouse_buttons", buttons) != buttons
+        keys = tuple(self.cfg.hotkey.mac_keys)
+        changed = self._mac is not None and (
+            getattr(self._mac, "mouse_buttons", buttons) != buttons or getattr(self._mac, "keys", keys) != keys
+        )
         if self._mac is not None and (not self.cfg.hotkey.hold_to_talk or changed):
             self._mac.stop()
             self._mac = None
@@ -386,7 +391,7 @@ class Daemon:
             if self.holding:
                 self._spawn(self.cancel())
         if self.cfg.hotkey.hold_to_talk and self._mac is None:
-            self._mac = start_mac_hotkey(self._on_mac_event, buttons)
+            self._mac = start_mac_hotkey(self._on_mac_event, buttons, keys)
 
     def _on_mac_event(self, event: str) -> None:
         loop = self._loop
@@ -495,7 +500,7 @@ class Daemon:
                 await self.process(job)
             except Exception:
                 log.exception("processing failed")
-                await self.notifier.error("Dictation failed", "See `journalctl --user -u gillspeakd`")
+                await self.notifier.error("Dictation failed", _log_hint())
             finally:
                 self.inflight -= 1
                 self._publish_state()
@@ -652,6 +657,12 @@ class Daemon:
                 f.unlink(missing_ok=True)
 
 
+def _log_hint() -> str:
+    if sys.platform == "darwin":
+        return "See ~/Library/Logs/gillspeak/gillspeakd.log (menu → Show log)"
+    return "See `journalctl --user -u gillspeakd`"
+
+
 async def _socket_alive(sock: Path) -> bool:
     try:
         _, writer = await asyncio.wait_for(asyncio.open_unix_connection(str(sock)), 0.5)
@@ -675,6 +686,7 @@ async def amain() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    daemon.on_quit = stop.set
     await daemon.load()
     daemon.sync_hotkey()
     purge = asyncio.create_task(daemon.purge_loop())

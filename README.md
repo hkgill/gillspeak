@@ -63,22 +63,39 @@ Each model is downloaded once and SHA256-checked; after that everything works of
 | KDE, Sway, Hyprland (Wayland) | ⚠️ Untested. Bind `gillspeak toggle` in your desktop's settings; hold-to-talk doesn't depend on the desktop |
 | X11 sessions | ⚠️ Code path exists (`xclip`, `xdotool`) but is only tested with fakes |
 | Debian / Ubuntu | ⚠️ Untested. May need `ydotool` 1.x; older 0.1.x releases use a different command syntax |
-| **macOS** | ✅ Menu bar app: hold Right Control + Right Option, and the text is pasted. See [Mac](#-mac) |
+| **macOS** | ✅ Menu bar app: hold Fn (🌐), and the text is pasted. See [Mac](#-mac) |
 | iOS, Windows | ❌ Not supported |
 
 ## 🍎 Mac
 
-Hold **Right Control + Right Option**, or either side button on the mouse, speak, and let go. The text is pasted into whatever you were typing, and your previous clipboard comes back. A pill at the bottom of the screen shows a scrolling waveform while you talk, then a traveling line while the text is written. Parakeet runs on the Mac. Nothing is uploaded unless you turn on the optional Gemini clean-up, and even then only the transcript text is sent.
+Hold **Fn (🌐)**, or **Right Control + Right Option**, or either side button on the mouse, speak, and let go. The text is pasted into whatever you were typing, and your previous clipboard comes back, images and files included. A pill at the bottom of the screen shows a scrolling waveform while you talk, then a traveling line while the text is written. Parakeet runs on the Mac. Nothing is uploaded unless you turn on the optional Gemini clean-up, and even then only the transcript text is sent.
+
+Needs macOS 13 or later, Apple's command line tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 git clone https://github.com/hkgill/gillspeak.git && cd gillspeak
 uv tool install --python 3.12 .
+gillspeak download-models     # once; about 490 MB, 640 MB on disk
 gillspeak mac
 ```
 
-Download the speech model once with `gillspeak download-models` (about 640 MB), or use **Download speech model** in the menu. Dictation needs Accessibility permission so it can see the chord and press ⌘V: System Settings → Privacy & Security → Accessibility, then enable the app that runs gillspeakd. `gillspeak doctor` says whether that permission is missing.
+If `gillspeak` is not found, run `uv tool update-shell` and open a new terminal. There is no ready-made download yet: each Mac builds its own copy, and copying gillspeak.app to another Mac does not work.
 
-`paste_chord = "ctrl+v"` in the config is sent as ⌘V on Mac. The side buttons are `hotkey.mouse_buttons` (3 and 4, the usual back and forward buttons); set that to `[]` to leave them alone. The same dictionary, rules and history as the Linux app apply.
+`gillspeak mac` builds **gillspeak.app** in `~/Applications` and opens it. The app lives in the menu bar and runs gillspeakd itself, so macOS asks for the microphone and Accessibility in gillspeak's name, not your terminal's. Allow both when asked; Accessibility is what lets it see the keys and press ⌘V. Choose **Open at Login** in the menu to start it with your Mac.
+
+**Update:** `git pull && uv tool install --python 3.12 --reinstall . && gillspeak mac`. It restarts the app; if the app itself changed, macOS asks for Accessibility again.
+
+**Uninstall:** turn off **Open at Login**, choose **Quit gillspeak**, then `rm -r ~/Applications/gillspeak.app && uv tool uninstall gillspeak`. Your config, history and models stay in `~/.config/gillspeak` and `~/.local/share/gillspeak`.
+
+**Using Fn:** set System Settings → Keyboard → **Press 🌐 key to: Do Nothing**, or every dictation also opens the emoji picker or switches the input source. `gillspeak doctor` checks this. Fn held with another key (Fn + arrow is Page Up) is left alone.
+
+Settings in `~/.config/gillspeak/config.toml`:
+
+- `hotkey.mac_keys`: the keys to hold. Default `["fn", "right_control+right_option"]`. Names: `fn`, `left_`/`right_` + `control`, `option`, `command`, `shift`. Most Apple keyboards have no Right Control, so use Fn or, for example, `"right_command+right_option"`.
+- `hotkey.mouse_buttons`: mouse buttons to hold (3 and 4, the usual back and forward buttons). That click is not also sent to the app underneath. `[]` leaves the mouse alone.
+- `inject.paste_chord = "ctrl+v"` is sent as ⌘V, using the key that types V in your keyboard layout (Dvorak included).
+
+Dictated text is marked so clipboard managers such as Maccy or Raycast don't record it. Music and Spotify pause while you talk. The same dictionary, rules, snippets and history as the Linux app apply. The log is in `~/Library/Logs/gillspeak/gillspeakd.log` (menu → **Show log**).
 
 ## 🐧 Linux desktop
 

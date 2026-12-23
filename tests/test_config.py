@@ -82,3 +82,10 @@ def test_hotkey_section_types_are_checked():
     with pytest.raises(ConfigError):
         from_dict({"hotkey": {"mouse_buttons": ["side"]}})
     assert from_dict({"hotkey": {"mouse_buttons": []}}).hotkey.mouse_buttons == []
+    with pytest.raises(ConfigError, match="1 to 31"):
+        from_dict({"hotkey": {"mouse_buttons": [0]}})  # the left button would swallow every click
+    assert from_dict({}).hotkey.mac_keys == ["fn", "right_control+right_option"]
+    assert from_dict({"hotkey": {"mac_keys": ["right_command+right_option"]}}).hotkey.mac_keys == ["right_command+right_option"]
+    for bad in (["fn+space"], "fn", [""], [3]):
+        with pytest.raises(ConfigError, match="mac_keys"):
+            from_dict({"hotkey": {"mac_keys": bad}})
