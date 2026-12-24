@@ -20,7 +20,7 @@ import java.io.File
  *
  * The self-test runs a WAV from the app's files dir through the full pipeline. `command` runs a sentence through the command rules and Gemma and logs both, without
  * doing anything; `compare` turns the rules-versus-Gemma log for spoken commands on or off (it's off by default,
- * as it runs Gemma for every command); `polish` runs a sentence through the rules and Gemma's polish, as if Parakeet had heard it;
+ * as it runs Gemma for every command); `polish` runs a sentence through the rules and the selected polish model (S1-mini or Gemma), as if Parakeet had heard it;
  * `mindful_probe` makes [FocusService] log the view ids it sees in the watched apps (to files/mindful.log);
  * `mindful_limit` sets Mindful mode's budget until the app has a setting for it (one of [FeedClock.LIMITS_SEC]). Results go to `adb logcat -s gillspeak` and the app's dictation log.
  */
@@ -70,7 +70,10 @@ class DebugReceiver : BroadcastReceiver() {
                 try {
                     val settings = Settings(app)
                     val rules = Rules(settings.dictionary()).apply(text)
-                    val (out, why) = Dictation.polish(app, settings, rules)
+                    // The selected polish model, whether or not "Polish dictation" is switched on.
+                    val (out, why) = if (settings.polishModel == PolishModel.S1_MINI) {
+                        Dictation.polishWithS1Mini(app, settings, rules)
+                    } else Dictation.polish(app, settings, rules)
                     Log.i(Dictation.TAG, "polishtest: rules=\"$rules\" -> \"$out\" ($why)")
                 } catch (e: Throwable) {
                     Log.e(Dictation.TAG, "polishtest failed", e)

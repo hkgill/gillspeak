@@ -61,6 +61,32 @@ mapOf(
     }
 }
 
+// llama.cpp source for S1-mini (dictation clean-up on the phone), pinned to one release by SHA256 and built by CMake.
+val llamaVersion = "1.1.1"
+val llamaSha256 = "fc070bab744397dba8bff7caf1b14346ff6305418da6a456ac5b74e293e4ed7b"
+val llamaDir = file("libs/llama.cpp")
+val llamaStamp = File(llamaDir, ".gillspeak-$llamaVersion")
+if (!llamaStamp.exists()) {
+    val tarball = file("libs/llama.cpp-$llamaVersion.tar.gz")
+    if (!tarball.exists() || sha256(tarball) != llamaSha256) {
+        tarball.parentFile.mkdirs()
+        val part = File(tarball.path + ".part")
+        val url = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/v$llamaVersion.tar.gz"
+        logger.lifecycle("Downloading $url")
+        URI(url).toURL().openStream().use { input -> part.outputStream().use { input.copyTo(it) } }
+        check(sha256(part) == llamaSha256) { "llama.cpp source checksum mismatch" }
+        check(part.renameTo(tarball)) { "Cannot save the llama.cpp source" }
+    }
+    delete(llamaDir)
+    copy {
+        from(tarTree(resources.gzip(tarball)))
+        into(llamaDir)
+        eachFile { relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray()) }
+        includeEmptyDirs = false
+    }
+    llamaStamp.writeText(llamaSha256)
+}
+
 android {
     namespace = "dev.hkgill.gillspeak"
     compileSdk = 36

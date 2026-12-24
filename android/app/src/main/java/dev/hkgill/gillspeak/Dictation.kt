@@ -24,7 +24,12 @@ object Dictation {
         val sttMs = ms(t0)
         val dictionary = settings.dictionary()
         val rules = Rules(dictionary).apply(raw)
-        val (text, reason) = if (settings.localPolish && LocalLlm.isReady(context)) polish(context, settings, rules) else rules to ""
+        val polisher = settings.polishModel
+        val (text, reason) = when {
+            !settings.localPolish || !polisher.isReady(context) -> rules to ""
+            polisher == PolishModel.S1_MINI -> polishWithS1Mini(context, settings, rules)
+            else -> polish(context, settings, rules)
+        }
         val total = ms(t0)
         Log.i(TAG, "local $total ms for ${Recorder.durationMs(wav)} ms of audio (${model.title} $sttMs ms${if (reason.isEmpty()) "" else ", $reason"})")
         if (raw.isNotBlank()) settings.log("Local $total ms${if (reason.isEmpty()) "" else " ($reason)"}\n  heard: $raw\n  typed: $text")
@@ -35,6 +40,28 @@ object Dictation {
         // Only a failed or rejected polish counts as a fallback in the status line.
         val shown = if (reason.isEmpty() || reason.startsWith("polished") || reason.startsWith("short") || reason == "empty") "" else reason.substringBefore(" by ")
         return Outcome(text, shown, total)
+    }
+
+    /**
+     * S1-mini's clean-up of [rules], checked by [Validate] like Gemma's. It's quick and trained for exactly this, so
+     * unlike Gemma it runs on short dictation too ("um yes" → "Yes."). Long dictation, past what the model takes in
+     * one pass, keeps the rules text. Worker thread only.
+     */
+    fun polishWithS1Mini(context: Context, settings: Settings, rules: String): Pair<String, String> {
+        if (rules.isBlank()) return rules to "empty"
+        if (rules.length > S1Mini.MAX_CHARS) return rules to "long:${rules.length}"
+        val t0 = System.nanoTime()
+        var text = rules
+        val reason = try {
+            val cleaned = stripEcho(S1Mini.clean(context, rules).text, rules)
+            val why = Validate.check(rules, cleaned)
+            if (why.isEmpty()) text = settings.dictionary().apply(cleaned)
+            why.ifEmpty { "polished" }
+        } catch (e: Exception) {
+            Log.w(TAG, "s1-mini polish failed; using the rules text", e)
+            "polish_failed:${e.javaClass.simpleName}"
+        }
+        return text to "$reason by ${S1Mini.NAME} in ${ms(t0)} ms"
     }
 
     /**
